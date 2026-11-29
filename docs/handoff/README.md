@@ -32,7 +32,7 @@
 
 ## 3. Cấu trúc bộ hồ sơ & Thứ tự đọc khuyến nghị cho Codex
 
-Bộ tài liệu được chia thành 6 tệp chuyên đề gọn, có mục lục và tham chiếu chéo:
+Bộ tài liệu được chia thành 7 tệp chuyên đề gọn, có mục lục và tham chiếu chéo:
 
 | Thứ tự | Tệp tài liệu | Nội dung chính | Phần tương ứng |
 | :---: | :--- | :--- | :--- |
@@ -43,6 +43,7 @@ Bộ tài liệu được chia thành 6 tệp chuyên đề gọn, có mục l�
 | **4** | [`04_UI_UX_SPECIFICATION.md`](./04_UI_UX_SPECIFICATION.md) | Hệ thống Design Token, quy tắc màu ngữ nghĩa V2.3, đặc tả 10 màn hình/drawer/modal kèm ASCII wireframe, responsive Desktop/Tablet/Mobile, trạng thái loading/empty/error/RBAC, và bài học UX V2.0–V2.3. | **E. UI/UX Specification** |
 | **5** | [`05_SECURITY_AND_WORKFLOWS.md`](./05_SECURITY_AND_WORKFLOWS.md) | Ma trận phân quyền 4 vai trò chi tiết theo thực thể và thao tác, cách ly PII bằng danh bạ công khai, đối chiếu sai khác `security_spec.md` vs `firestore.rules`, thiết kế lại bảo mật trên Supabase RLS + CF Functions, và máy trạng thái đầy đủ. | **F. Security & RBAC** & **G. Workflows & State Machines** |
 | **6** | [`06_TESTS_AND_REIMPLEMENTATION.md`](./06_TESTS_AND_REIMPLEMENTATION.md) | Ma trận kiểm thử độc lập công nghệ trích xuất từ 35 test case nguồn, danh mục lỗi lịch sử đã khắc phục, bảng phân loại 6 mức độ tái sử dụng/loại bỏ, hướng dẫn chuyển đổi Firestore → PostgreSQL và checklist những điểm Codex phải kiểm tra tại `ketoandieutam.vn`. | **H. Test & Acceptance** & **I. Reimplementation Guide** |
+| **7** | [`07_COLOR_SYSTEM_AND_RETHEMING.md`](./07_COLOR_SYSTEM_AND_RETHEMING.md) | Đặc tả toàn diện hệ màu hiện tại (tất cả token hex chính xác, ngân sách màu, bản đồ phối màu chi tiết từng thành phần UI, 7 luật chống phá vỡ thẩm mỹ) và cẩm nang tái phối màu hài hòa theo 4 tầng kèm công thức `color-mix` & 3 bộ palette mẫu. | **J. Color System & Re-theming Playbook** |
 
 ---
 

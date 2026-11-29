@@ -7,48 +7,55 @@
 
 ## E.1. Triết lý thẩm mỹ & Hệ thống Design Tokens `[Hiện trạng mã nguồn]`
 
+> **Xem đầy đủ bản đồ phối màu theo từng thành phần & Cẩm nang tái phối màu hài hòa tại [`07_COLOR_SYSTEM_AND_RETHEMING.md`](./07_COLOR_SYSTEM_AND_RETHEMING.md).**
+
 Phong cách thiết kế xuyên suốt là **Modern Zen × Premium Editorial × Elegant Productivity**: nền sáng ấm nhẹ (giấy ngà thanh lịch), tương phản chữ sắc nét, không lạm dụng đổ bóng nặng, hạn chế tối đa cảm giác "báo động liên tục" bằng cách phân tách rõ màu trạng thái, màu hạng mục và màu cảnh báo.
 
 ### 1. Bảng màu thương hiệu & Bề mặt (`src/styles/tokens.ts` & `src/index.css`)
 
-| Token | Mã Hex | Vai trò sử dụng |
-| :--- | :--- | :--- |
-| `huyenLam` (`--color-huyen-lam`) | `#13294B` | Màu chủ đạo (Primary Ink, Sidebar tối, Nút hành động chính, Tiêu đề cấp 1). |
-| `lamTriTue` (`--color-lam-tri-tue`) | `#274467` | Trạng thái hover của nút chính, focus ring, điểm nhấn phụ. |
-| `minhKim` (`--color-minh-kim`) | `#D9A84E` | Điểm nhấn tinh tế (Active nav accent, seal hairline, nút chuyển công tắc). |
-| `minhKimInk` (`--color-minh-kim-ink`) | `#8A5A00` | Chữ trên nền vàng dịu (bảo đảm độ tương phản đọc tốt). |
-| `minhKimSoft` (`--color-minh-kim-soft`) | `#FBF5E6` | Nền nhấn nhẹ cho banner thông tin/cảnh báo nhẹ. |
-| `minhKimBorder` (`--color-minh-kim-border`) | `#E6CFA0` | Viền đi kèm `minhKimSoft`. |
-| `chuSa` (`--color-chu-sa`) | `#A63A32` | Màu cảnh báo nghiêm trọng / quá hạn / nút xóa nguy hiểm (Chu Sa dịu, không dùng đỏ chói `#FF0000`). |
-| `ngaThien` (`--color-nga-thien`) | `#FAF8F4` | Nền trang tổng thể (Canvas background — Ngà Thiền ấm mắt). |
-| `surfaceCard` | `#FFFFFF` | Nền mặc định của **MỌI thẻ công việc** và card nội dung. |
-| `surfaceMuted` (`--color-surface-muted`) | `#F3EFE7` | Nền hover nhẹ, thẻ phụ, thanh filter bar. |
-| `ngaXam` (`--color-nga-xam`) | `#E4DED3` | Viền mảnh mặc định giữa các khối/card/bảng. |
-| `inkMuted` (`--color-ink-muted`) | `#5A6577` | Chữ phụ (metadata, nhãn trường, timestamp). |
-| `inkSoft` (`--color-ink-soft`) | `#7A8597` | Placeholder, nhãn phụ ít quan trọng hơn. |
+| Token | Mã Hex chính xác | Vai trò sử dụng |
+| :--- | :---: | :--- |
+| `huyenLam` (`--color-huyen-lam`) | `#14243F` | Màu chủ đạo (Primary Ink, Sidebar tối, Topbar 52px, Nút hành động chính, Tiêu đề cấp 1). |
+| `huyenLamDeep` (`--color-huyen-lam-deep`) | `#0D192E` | Sắc trầm nhất (Viền Sidebar, nền thẻ hồ sơ user cuối Sidebar). |
+| `lamTriTue` (`--color-lam-tri-tue`) | `#274467` | Trạng thái hover của nút chính, focus ring, cuối gradient Hero tối, điểm nhấn phụ. |
+| `minhKim` (`--color-minh-kim`) | `#C9A14B` | Điểm nhấn tinh tế (Active nav accent, CTA trên Hero tối, seal hairline, nút chuyển công tắc). |
+| `kimQuang` (`--color-kim-quang`) | `#F1D58B` | Vàng sáng rực **chỉ dùng trên nền tối Huyền Lam** (active sidebar, nút Topbar, số nổi bật Hero). |
+| `minhKimInk` (`--color-minh-kim-ink`) | `#78530E` | Chữ vàng đậm trên nền sáng (đạt chuẩn tương phản WCAG AA > 6:1). |
+| `minhKimSoft` (`--color-minh-kim-soft`) | `#FBF6E8` | Nền nhấn nhẹ cho banner thông tin/cảnh báo nhẹ. |
+| `minhKimBorder` (`--color-minh-kim-border`) | `#DFC787` | Viền đi kèm `minhKimSoft`. |
+| `chuSa` (`--color-chu-sa`) | `#913F3D` | Đỏ đất Chu Sa dịu tiết chế (5–8% ngân sách thị giác): quá hạn, dấu nhấn, hover đăng xuất — không dùng đỏ neon. |
+| `chuSaSoft` / `chuSaBorder` | `#F8EFEF` / `#D9B6B5` | Nền và viền dịu đi kèm `chuSa`. |
+| `lamSang` / `Soft` / `Ink` | `#477FAE` / `#EFF6FB` / `#285780` | Cặp màu cố định cho **Tài liệu tham khảo (Đầu vào)** và focus ring ô tìm kiếm. |
+| `thanhNgoc` / `Soft` / `Ink` | `#328578` / `#EEF7F5` / `#1F5E54` | Cặp màu cố định cho **Tài liệu kết quả (Đầu ra)** và thanh tiến độ hoàn thành. |
+| `ngaThien` (`--color-nga-thien`) | `#FAF8F3` | Nền trang tổng thể (Canvas background — Ngà Thiền ấm mắt). |
+| `trangNga` (`--color-trang-nga`) | `#FFFDFC` | Trắng ngà ấm (Toolbar `TasksView`, menu nổi di động, pha `color-mix`). |
+| `surface` | `#FFFFFF` | Nền mặc định của **MỌI thẻ công việc** và card nội dung. |
+| `surfaceMuted` (`--color-surface-muted`) | `#F3EFE6` | Nền hover nhẹ, chip mã công việc, thẻ phụ. |
+| `ngaXam` (`--color-nga-xam`) | `#E6E2D8` | Viền mảnh mặc định giữa các khối/card/bảng (card border `#E5DFD2`, hover `#CFC6B4`). |
+| `inkBody` / `inkMuted` | `#1E293B` / `#5A6270` | Chữ thân bài đọc dài và chữ phụ/metadata. |
 
-> `[Đề xuất tái triển khai]`: Khi áp dụng cho `ketoandieutam.vn`, có thể giữ nguyên **hệ cấu trúc màu bề mặt + ngữ nghĩa** và chỉ đổi 2 token thương hiệu (`huyenLam`, `minhKim`) nếu website kế toán đích đã có bảng màu nhận diện riêng `[Chưa kiểm chứng]`.
+> `[Đề xuất tái triển khai]`: Khi áp dụng cho `ketoandieutam.vn`, giữ nguyên cấu trúc 4 tầng màu và công thức tái phối màu tại [`07_COLOR_SYSTEM_AND_RETHEMING.md`](./07_COLOR_SYSTEM_AND_RETHEMING.md) nếu cần đổi sang màu nhận diện riêng của website kế toán `[Chưa kiểm chứng]`.
 
-### 2. Bảng màu 5 Trạng thái chuẩn + Thiếu trạng thái (Semantic Color Harmony V2.3)
+### 2. Bảng màu 5 Trạng thái chuẩn + Thiếu trạng thái (`STATUS_META` & `UNSET_STATUS_META`)
 
 | Trạng thái | Nền (`bg`) | Chữ (`text`) | Viền / Top Hairline (`border`) | Biểu tượng (`lucide-react`) |
-| :--- | :--- | :--- | :--- | :--- |
-| **`Chưa bắt đầu`** | `#EDEDED` | `#475569` | `#CBD5E1` | `CircleDashed` |
-| **`Đang làm`** | `#BDD7EE` | `#163A5F` | `#7DAED9` | `PlayCircle` |
-| **`Chờ duyệt`** | `#FFE699` | `#7A5200` | `#E0B84F` | `Clock3` |
-| **`Tạm dừng`** | `#FFC7CE` | `#8B2332` | `#E598A3` | `PauseCircle` |
-| **`Hoàn thành`** | `#A9D08E` | `#1F4E23` | `#79B057` | `CheckCircle2` |
-| **`Thiếu trạng thái` (`null`)** | `#FFF8E7` | `#8A5A00` | `#D9A84E` *(viền nét đứt `border-dashed`)* | `AlertTriangle` |
+| :--- | :---: | :---: | :---: | :--- |
+| **`Đang làm`** | `#BDD7EE` | `#103A5C` | `#9CC2E5` | `PlayCircle` |
+| **`Chờ duyệt`** | `#FFE699` | `#5C4300` | `#E8C868` | `Clock3` |
+| **`Tạm dừng`** | `#FFC7CE` | `#6B111C` | `#F0A4AE` | `PauseCircle` |
+| **`Hoàn thành`** | `#A9D08E` | `#1E4612` | `#8BBC6B` | `CheckCircle2` |
+| **`Chưa bắt đầu`** | `#EDEDED` | `#404040` | `#D4D4D4` | `CircleDashed` |
+| **`Thiếu trạng thái` (`null`)** | `#FFF8E7` | `#7C4D00` | `#D9A84E` *(viền nét đứt `border-dashed`)* | `AlertTriangle` |
 
 ### 3. Quy tắc hòa âm màu ngữ nghĩa V2.3 `[Quyết định thiết kế]`
-1. **Không nhuộm nền vàng cả thẻ công việc**: Mọi thẻ công việc trong `MyTasksView` và `TasksView` mặc định dùng nền trắng `#FFFFFF`, viền mảnh trung tính `#E4DED3`.
-2. **Hairline trên cùng phản ánh đúng Trạng thái**: Trên thẻ `MyTasksView`, dải hairline `2.5px` trên cùng lấy màu từ `statusMeta.border` (chỉ chuyển sang đỏ Chu Sa khi thực sự `isOverdue`).
-3. **Cảnh báo khu trú đúng chỗ**: Thiếu `Bước tiếp theo` trên việc Đang làm chỉ hiện chip nhỏ cục bộ ở hàng Bước tiếp theo — không đổi màu toàn bộ thẻ.
+1. **Không nhuộm nền vàng cả thẻ công việc**: Mọi thẻ công việc trong `MyTasksView` và `TasksView` mặc định dùng nền trắng `#FFFFFF`, viền mảnh trung tính `#E5DFD2` (hover `#CFC6B4`).
+2. **Hairline trên cùng phản ánh đúng Trạng thái**: Trên thẻ `MyTasksView`, dải hairline `2.5px` trên cùng lấy trực tiếp từ `statusMeta.border` (`STATUS_META` / `UNSET_STATUS_META`), không ghi đè thành màu cảnh báo.
+3. **Cảnh báo khu trú đúng chỗ**: Thiếu `Bước tiếp theo` trên việc Đang làm chỉ hiện chip nhỏ cục bộ (`bg-[#FFF8E7] border-[#EBD29B] text-[#7C4D00]`) ở hàng Bước tiếp theo — không đổi màu toàn bộ thẻ; quá hạn hiển thị qua badge `chuSa` (`#913F3D` trên `#F8EFEF`).
 4. **Phân nhóm màu Tài liệu cố định toàn ứng dụng**:
-   - **Tài liệu tham khảo (Reference / Đầu vào)**: tông **Lam Sáng** (`#EFF6FF` / `#1D4ED8` / `#BFDBFE`).
-   - **Tài liệu kết quả (Result / Đầu ra)**: tông **Thanh Ngọc** (`#ECFDF5` / `#047857` / `#A7F3D0`).
+   - **Tài liệu tham khảo (Reference / Đầu vào)**: tông **Lam Sáng** (`#477FAE` / `#EFF6FB` / `#285780`).
+   - **Tài liệu kết quả (Result / Đầu ra)**: tông **Thanh Ngọc** (`#328578` / `#EEF7F5` / `#1F5E54`).
 5. **Typography & Iconography**:
-   - Font chữ chính: `'Plus Jakarta Sans'`, fallback `system-ui, sans-serif`.
+   - Font chữ chính: `'Plus Jakarta Sans'`, fallback `-apple-system, BlinkMacSystemFont, sans-serif`.
    - Font số/mã công việc/tỷ lệ: `'JetBrains Mono'` kèm `font-variant-numeric: tabular-nums` (class `.font-mono-tabular`) để số liệu thẳng hàng tuyệt đối.
    - Icon thống nhất `strokeWidth: 1.75` (`TBHGN_ICON`).
    - Vùng chạm tối thiểu trên thiết bị cảm ứng: **`min-h-[40px]` – `44px`** cho mọi nút tương tác chính.
@@ -143,7 +150,7 @@ DESKTOP (>= 1024px)                               MOBILE (< 1024px)
 +-----------------------------------------------------------------------------+
 | VIỆC ĐƯỢC GIAO TRỰC TIẾP (4)                                                |
 | +-------------------------------------------------------------------------+ |
-| |===== (Hairline 2.5px theo màu StatusBadge, đỏ Chu Sa nếu Quá hạn) ======| |
+| |============ (Hairline 2.5px theo statusMeta.border) ============| |
 | | [1.2] Tên công việc (nền TRẮNG #FFFFFF)          [Chi tiết] [Status v]  | |
 | | Thuộc cha: [1] Nhóm A · Hạng mục · Đồng thực hiện: +1 người             | |
 | | Bước tiếp theo: [Chưa có bước tiếp theo (chip vàng cục bộ)] [Cập nhật]  | |
