@@ -19,7 +19,7 @@ Dữ liệu hiện hành nằm trong Firestore với 6 collection cấp gốc v�
 | `displayName` | `string` | Có | Chuỗi 1..120 ký tự | **Nguồn tên hiển thị chính thức duy nhất** trong toàn bộ dự án. |
 | `sheetAlias` | `string` | Có | `""` (0..120 ký tự) | *[Đặc thù di trú cũ — có thể bỏ ở hệ thống đích]* |
 | `role` | `enum` | Có | `'admin' \| 'moderator' \| 'member' \| 'viewer'` | Xem chi tiết ma trận RBAC ở `05_SECURITY_AND_WORKFLOWS.md`. |
-| `canApprove` | `boolean` | Có | `true` cho Admin/Mod; mặc định `false` cho Member; luôn `false` cho Viewer | Cho phép phê duyệt `Hoàn thành` (phạm vi phụ thuộc vai trò & `approverUids`). |
+| `canApprove` | `boolean` | Có | `true` cho Admin/Mod; mặc định `false` cho Member; luôn `false` cho Viewer | Cho phép phê duyệt/mở lại `Hoàn thành` (với Member: cần thêm `uid ∈ assigneeUids` hoặc `uid ∈ approverUids` theo hiện trạng mã nguồn). |
 | `isActive` | `boolean` | Có | `true` | `false` = tài khoản bị khóa, mất quyền đọc/ghi ngay lập tức. |
 | `createdAt` | `timestamp` | Có | Server timestamp | Thời điểm tạo hồ sơ. |
 | `updatedAt` | `timestamp` | Có | Server timestamp | Thời điểm cập nhật hồ sơ gần nhất. |
@@ -87,10 +87,10 @@ Dữ liệu hiện hành nằm trong Firestore với 6 collection cấp gốc v�
 | `category` | `string \| null` | Có | Snapshot tên hạng mục | Trường phi chuẩn hóa dự phòng; UI luôn ưu tiên tra theo `categoryId` từ danh mục sống. |
 | `assignees` | `string[]` | Có | `[]` (tối đa 20 phần tử) | Tên hiển thị dự phòng hoặc nhãn tập thể (VD: `'Nhóm'`). **Không dùng để cấp quyền**. |
 | `assigneeUids` | `string[]` | Có | `[]` (tối đa 20 UID) | **Nguồn phân quyền thực thi duy nhất**. Member chỉ sửa được task khi `uid in assigneeUids`. |
-| `approverUids` | `string[]` | Tùy chọn | `[]` (tối đa 20 UID) | Danh sách UID được ủy quyền duyệt cho riêng task này (dành cho Member có `canApprove = true`). Admin/Mod luôn có quyền duyệt mọi task. |
+| `approverUids` | `string[]` | Tùy chọn | `[]` (tối đa 20 UID) | Danh sách UID được ủy quyền duyệt cho riêng task này (dành cho Member có `canApprove = true`; lưu ý hiện trạng mã nguồn cũng cho phép Member có `canApprove = true` duyệt nếu `uid ∈ assigneeUids`). Admin/Mod luôn có quyền duyệt mọi task. |
 | `status` | `TaskStatus \| null` | Có | `'Chưa bắt đầu' \| 'Đang làm' \| 'Chờ duyệt' \| 'Tạm dừng' \| 'Hoàn thành' \| null` | `null` biểu thị **Thiếu trạng thái** — tách biệt hoàn toàn với 5 trạng thái chính thức. |
 | `nextStep` | `string \| null` | Có | `null` hoặc 0..500 ký tự | Bước tiếp theo rõ ràng để thúc đẩy hành động. |
-| `dueDate` | `string \| null` | Có | `null` hoặc `YYYY-MM-DD` (regex `^\d{4}-\d{2}-\d{2}$`) | Hạn hoàn thành theo ngày lịch (không kèm giờ). |
+| `dueDate` | `string \| null` | Có | `null` hoặc `YYYY-MM-DD` (regex `^\d{4}-\d{2}-\d{2}$`) | Hạn hoàn thành theo ngày lịch (không kèm giờ). Khi cập nhật task đã tồn tại, chỉ `admin`/`moderator` được sửa `dueDate` (`member` bị chặn ở cả `firestore.rules` và `firestoreService.ts`). |
 | `notes` | `string \| null` | Có | `null` hoặc 0..4000 ký tự | Ghi chú nội bộ/ngữ cảnh công việc. |
 | `referenceLinks` | `DocumentLink[]` | Có | `[]` (tối đa 20 liên kết) | Nhóm **Tài liệu tham khảo / đầu vào**. |
 | `resultLinks` | `DocumentLink[]` | Có | `[]` (tối đa 20 liên kết) | Nhóm **Tài liệu kết quả / đầu ra**. |
@@ -122,7 +122,7 @@ interface DocumentLink {
 
 | Trường | Kiểu | Bắt buộc | Ràng buộc |
 | :--- | :--- | :---: | :--- |
-| `id` | `string` | Có | Bằng `commentId`; dùng chung ID này cho bản ghi `activityLogs` tạo kèm để bảo đảm nguyên tử. |
+| `id` | `string` | Có | Bằng `commentId`; Service Layer dùng chung ID này cho bản ghi `activityLogs` tạo kèm trong `writeBatch` để khớp điều kiện `existsAfter(cPath)` của Rules. |
 | `taskId` | `string` | Có | Khớp `{taskId}` của cha. |
 | `authorUid` | `string` | Có | Khớp `request.auth.uid`. |
 | `authorName` | `string` | Có | Tên chính thức lúc bình luận. |
@@ -130,7 +130,7 @@ interface DocumentLink {
 | `createdAt` | `timestamp` | Có | Server timestamp. |
 
 ### 8. `/tasks/{taskId}/activityLogs/{logId}` (`ActivityLog`)
-*Nhật ký kiểm toán bất biến (append-only) — chỉ được phép tạo trong cùng batch/transaction với thao tác tạo task, cập nhật task hoặc thêm comment.*
+*Nhật ký kiểm toán bất biến (append-only). `[Hiện trạng mã nguồn]`: `firestore.rules` chỉ cho phép tạo `activityLogs` khi cùng batch/transaction có ghi task hoặc comment tương ứng (chặn log mồ côi), trong khi tầng Service Layer chịu trách nhiệm luôn ghi kèm `activityLogs` cho mọi thao tác; Rules ở chiều ngược lại không ép buộc task/comment bắt buộc phải kèm log (xem chi tiết tại `03_BUSINESS_LOGIC.md` mục D.11 và `05_SECURITY_AND_WORKFLOWS.md` mục F.3).*
 
 | Trường | Kiểu | Bắt buộc | Ràng buộc |
 | :--- | :--- | :---: | :--- |

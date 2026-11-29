@@ -40,14 +40,14 @@ Ký hiệu: **✅ Cho phép** | **🟡 Có điều kiện** | **❌ Cấm tuyệ
 | **Đọc `/categories`** | ✅ | ✅ | ✅ | ✅ | ❌ |
 | **Tạo / Sửa / Đổi thứ tự / Xóa `/categories`** | ✅ | ✅ | ❌ | ❌ | ❌ |
 | **Đọc `/tasks`, `/comments`, `/activityLogs`** | ✅ | ✅ | ✅ | ✅ | ❌ |
-| **Tạo Việc cha (`parentId = null`)** | ✅ | ✅ | ❌ | ❌ | ❌ |
-| **Tạo Việc con (`parentId != null`)** | ✅ | ✅ | 🟡 Cha hợp lệ & `uid ∈ parent.assigneeUids` & chỉ gán `[self]` & `status != 'Hoàn thành'` | ❌ | ❌ |
-| **Sửa toàn bộ trường Task (gán người, đổi hạng mục, mã, cờ rà soát)** | ✅ | ✅ | ❌ | ❌ | ❌ |
-| **Sửa trường tác nghiệp Task (`status`, `nextStep`, `notes`, `links`, `dueDate`)** | ✅ | ✅ | 🟡 Khi `uid ∈ task.assigneeUids` và task chưa lưu trữ | ❌ | ❌ |
-| **Phê duyệt chuyển `status -> 'Hoàn thành'`** | ✅ | ✅ | 🟡 Chỉ khi `canApprove === true` VÀ `uid ∈ task.approverUids` | ❌ | ❌ |
+| **Tạo Việc cha (`parentId = null`)** | ✅ *(UI ẩn `Hoàn thành`; Rules không cấm)* | ✅ *(UI ẩn `Hoàn thành`; Rules không cấm)* | ❌ | ❌ | ❌ |
+| **Tạo Việc con (`parentId != null`)** | ✅ *(UI ẩn `Hoàn thành`; Rules không cấm)* | ✅ *(UI ẩn `Hoàn thành`; Rules không cấm)* | 🟡 Cha hợp lệ & `uid ∈ parent.assigneeUids` & chỉ gán `[self]` & `status != 'Hoàn thành'` *(cấm cứng ở cả UI và Rules)* | ❌ | ❌ |
+| **Sửa trường quản trị Task (`title`, `dueDate`, `assigneeUids`, `approverUids`, `categoryId`, `displayCode`, `sortOrder`, `parentId`, `reviewFlags`)** | ✅ | ✅ | ❌ *(Member **không** được sửa `dueDate` hay trường quản trị)* | ❌ | ❌ |
+| **Sửa trường tác nghiệp Task (`status`, `nextStep`, `notes`, `referenceLinks`, `resultLinks`)** | ✅ | ✅ | 🟡 `uid ∈ task.assigneeUids` và chưa lưu trữ *(nếu chỉ thuộc `approverUids` với `canApprove=true` thì chỉ sửa được `status` và `nextStep`)* | ❌ | ❌ |
+| **Phê duyệt chuyển `status -> 'Hoàn thành'` (hoặc mở lại từ `'Hoàn thành'`)** | ✅ | ✅ | 🟡 `canApprove === true` VÀ (`uid ∈ task.assigneeUids` **HOẶC** `uid ∈ task.approverUids`) *(hiện trạng mã nguồn)* | ❌ | ❌ |
 | **Lưu trữ mềm / Khôi phục Task (`archivedAt`)** | ✅ | ✅ | ❌ | ❌ | ❌ |
 | **Xóa cứng Task / Comment / ActivityLog** | ❌ | ❌ | ❌ | ❌ | ❌ |
-| **Thêm góp ý (`/comments`)** | ✅ | ✅ | ✅ *(nguyên tử cùng `activityLogs`)* | ❌ | ❌ |
+| **Thêm góp ý (`/comments`)** | ✅ | ✅ | ✅ *(Service Layer ghi kèm `activityLogs` trong `writeBatch`; Rules không ép chiều comment → log)* | ❌ | ❌ |
 | **Ghi `/activityLogs` độc lập (mồ côi)** | ❌ | ❌ | ❌ | ❌ | ❌ |
 
 ---
@@ -58,8 +58,9 @@ Ký hiệu: **✅ Cho phép** | **🟡 Có điều kiện** | **❌ Cấm tuyệ
    - Email cá nhân không bao giờ xuất hiện trong `memberDirectory`, không xuất hiện trong payload trả về của MCP Server, không xuất hiện trong log lỗi (`handleFirestoreError` lọc các khóa khớp regex `token|secret|password|email|authorization|cookie|key`).
 2. **Chống tự nâng quyền (Privilege Escalation Prevention)**:
    - Khi `allowOpenGoogleLogin = true`, quy tắc máy chủ cưỡng chế tài khoản mới tạo phải có `role == 'viewer'`, `canApprove == false`, `isActive == true`, đồng thời **chặn người đã có invite bị khóa (`invites/{email}.isActive == false`) hoặc hồ sơ bị khóa (`users/{uid}.isActive == false`)** lợi dụng Open Login để quay lại hệ thống.
-3. **Chống ghi log mồ côi & giả mạo tác nhân**:
-   - Không thể ghi trực tiếp một bản ghi vào `activityLogs` nếu cùng transaction/batch không thực sự tạo/sửa `tasks/{taskId}` hoặc tạo `comments/{cmtId}` có cùng ID.
+3. **Chống ghi log mồ côi & giả mạo tác nhân — Phân biệt mức cưỡng chế Rules vs Service Layer**:
+   - **Cưỡng chế ở `firestore.rules` (một chiều)**: Không thể ghi trực tiếp một bản ghi vào `activityLogs` nếu cùng transaction/batch không thực sự tạo/sửa `tasks/{taskId}` (`updatedAt == request.time && updatedByUid == request.auth.uid`) hoặc tạo `comments/{cmtId}` cùng ID (`authorUid == request.auth.uid && createdAt == request.time`).
+   - **Thực thi ở Service Layer (`firestoreService.ts`)**: Mọi hàm ghi của ứng dụng đều chủ động gói thao tác task/comment cùng `activityLogs` trong 1 `writeBatch`/`runTransaction`. Tuy nhiên, `firestore.rules` ở chiều ngược lại (`canCreateTask`, `canUpdateTask`, `comments.create`) **không** cưỡng chế bắt buộc phải có `activityLogs` đi kèm nếu client bỏ qua Service Layer gọi thẳng SDK.
    - `updatedByUid`, `authorUid`, `actorUid` bắt buộc khớp tuyệt đối `auth.uid`.
 4. **Quyền hạn chỉ dựa trên định danh UID, không bao giờ dựa trên chuỗi tên**:
    - Dù chuỗi `assignees` có chứa tên người dùng hay nhãn `'Nhóm'`, máy chủ **từ chối** nếu `uid` không nằm trong `assigneeUids`.
@@ -74,9 +75,9 @@ Ký hiệu: **✅ Cho phép** | **🟡 Có điều kiện** | **❌ Cấm tuyệ
 
 > Lưu ý: Kiểm tra cơ chế Auth & RLS hiện tại của `ketoandieutam.vn` trước khi áp dụng `[Chưa kiểm chứng]`.
 
-1. **Nguyên tắc Phòng thủ 2 lớp (Defense-in-Depth)**:
+1. **Nguyên tắc Phòng thủ 2 lớp (Defense-in-Depth) & Nâng cấp cưỡng chế kiểm toán 2 chiều**:
    - **Lớp 1 — Cloudflare Pages Functions (`/functions/api/*`)**: Xác thực Supabase JWT từ cookie/Bearer, kiểm tra hồ sơ `user_profiles.is_active = true`, validate input bằng Zod, và gọi Postgres RPC thực thi nguyên tử (Task + ActivityLog + Version check).
-   - **Lớp 2 — Supabase Row Level Security (RLS) trên PostgreSQL**: Bật `ENABLE ROW LEVEL SECURITY` trên **mọi bảng**; tuyệt đối không tin tưởng chỉ lớp API hoặc chỉ frontend.
+   - **Lớp 2 — Supabase Row Level Security (RLS) + Triggers trên PostgreSQL**: Bật `ENABLE ROW LEVEL SECURITY` trên **mọi bảng**; khóa quyền ghi trực tiếp hoặc dùng **PostgreSQL RPC / `AFTER` Trigger** để cưỡng chế **hai chiều** (không thể ghi task/comment mà thiếu `task_activity_logs` và không thể ghi log mồ côi). Đồng thời cân nhắc tách bạch quyền phê duyệt của `member` chỉ dựa trên `approver_uids` (không tự duyệt qua `assignee_uids`) để đảm bảo Segregation of Duties cho CTV.
 2. **Tránh vòng lặp đệ quy RLS (RLS Recursion Pitfall)**:
    - Tạo hàm helper `SECURITY DEFINER` (kèm `SET search_path = public`) như `auth_user_role()`, `auth_is_active()`, `auth_is_task_manager()` đọc từ `user_profiles WHERE id = auth.uid()` để các chính sách RLS trên `user_profiles`, `tasks`, `categories` chạy nhanh và không bị đệ quy vô hạn.
 3. **Cách ly PII bằng SQL View / Quyền cột**:
@@ -97,7 +98,8 @@ Ký hiệu: **✅ Cho phép** | **🟡 Có điều kiện** | **❌ Cấm tuyệ
 
 ```text
                     [Tạo mới: Admin/Mod/Member*]
-               (CẤM khởi tạo trực tiếp ở 'Hoàn thành')
+               (UI ẩn 'Hoàn thành' cho mọi vai trò;
+                Rules cấm cứng 'Hoàn thành' chỉ với Member)
                                 |
       +-------------------------+-------------------------+
       v                         v                         v
@@ -111,15 +113,17 @@ Ký hiệu: **✅ Cho phép** | **🟡 Có điều kiện** | **❌ Cấm tuyệ
       +-----------------> |  Chờ duyệt  | ----------------+
                           +------+------+
                                  |
-                    [PHÊ DUYỆT — Chỉ Admin / Mod /
-                     Member(canApprove=true & uid in approverUids)]
+                    [PHÊ DUYỆT — Admin / Mod /
+                     Member(canApprove=true &
+                       (uid in assigneeUids OR uid in approverUids))]
                                  v
                           +-------------+
                           | Hoàn thành  |
                           +------+------+
                                  |
                    (Mở lại nếu cần chỉnh sửa:
-                    Admin/Mod hoặc người được gán)
+                    Admin / Mod / Member có quyền duyệt như trên;
+                    Member không có quyền duyệt BỊ CHẶN mở lại!)
                                  v
                           [Đang làm / ...]
 
@@ -164,12 +168,12 @@ Ký hiệu: **✅ Cho phép** | **🟡 Có điều kiện** | **❌ Cấm tuyệ
 
 | Mã luồng | Hành động | Tác nhân được phép | Điều kiện tiên quyết (Preconditions) | Trường thay đổi | Trạng thái đích | Nhật ký kiểm toán (`activityLogs`) | Tình huống từ chối / Lỗi / Xung đột |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **W1** | Tạo Việc chính | Admin, Moderator | `parentId = null`, `status != 'Hoàn thành'`, `title` không rỗng | Tạo `tasks/{id}` (`version=1`, `archivedAt=null`) | `Chưa bắt đầu` / `Đang làm` / `Chờ duyệt` / `Tạm dừng` | `action: 'create'` *(nguyên tử)* | Member/Viewer → `403`. Khởi tạo `'Hoàn thành'` → bị chặn ở UI/Rules. |
-| **W2** | Tạo Việc con | Admin, Mod, hoặc Member được gán ở Việc cha | Cha tồn tại, `parent.parentId == null`, `parent.archivedAt == null`. Nếu là Member: `uid ∈ parent.assigneeUids`, `assigneeUids == [uid]`, `status != 'Hoàn thành'` | Tạo `tasks/{id}` (`version=1`), kế thừa `categoryId` từ cha | `Chưa bắt đầu` / `Đang làm` / `Chờ duyệt` / `Tạm dừng` | `action: 'create'` *(nguyên tử)* | Tạo dưới việc con (cấp 3) → `400/403`. Member gán cho người khác hoặc tạo dưới cha chưa được gán → `403`. |
-| **W3** | Cập nhật tiến độ / Bước tiếp theo / Tài liệu | Admin, Mod, hoặc Member có `uid ∈ assigneeUids` | `task.archivedAt == null`, `expectedVersion === db.version` | Cập nhật trường hợp lệ theo vai trò, `version = version + 1`, `updatedAt/By/ByUid` | Giữ nguyên hoặc đổi sang trạng thái không phải `Hoàn thành` | `action: 'update'` hoặc `'status_change'` | `expectedVersion !== db.version` → trả `CONFLICT` (`409`), **bảo toàn 100% draft UI**. Member sửa trường quản trị (`assigneeUids`, `categoryId`...) → `403`. |
-| **W4** | Gửi duyệt (Handoff) | Admin, Mod, hoặc Member được gán | `task.archivedAt == null`, `expectedVersion === db.version` | `status = 'Chờ duyệt'`, `version + 1` (+ tùy chọn `resultLinks`, `nextStep`) | `Chờ duyệt` | `action: 'status_change'` | Xung đột version → `CONFLICT`, giữ draft. Task lập tức xuất hiện trong Watchlist Tổng quan (gắn `Cần bạn duyệt` cho người có quyền duyệt). |
-| **W5** | Phê duyệt Hoàn thành | Admin, Mod, hoặc Member có `canApprove=true` AND `uid ∈ approverUids` | `task.archivedAt == null`, `expectedVersion === db.version` | `status = 'Hoàn thành'`, `version + 1` | `Hoàn thành` | `action: 'approve'` | Member không có quyền duyệt → UI khóa nút + DB/Server từ chối `403`. Tiến độ việc cha tăng tự động, nhưng việc cha không tự đóng. |
-| **W6** | Yêu cầu sửa lại (Return) | Admin, Mod, hoặc người được duyệt/gán | `task.archivedAt == null`, `expectedVersion === db.version` | `status = 'Đang làm'` (hoặc `'Tạm dừng'`), `version + 1` + khuyến nghị kèm `comment` lý do | `Đang làm` / `Tạm dừng` | `action: 'status_change'` (+ `'comment'` nếu có góp ý) | Xung đột version → `CONFLICT`, giữ draft. |
-| **W7** | Thêm Góp ý | Admin, Mod, Member đang hoạt động | `task` tồn tại, `trim(content)` từ 1..2000 ký tự | Tạo `comments/{cmtId}` + `activityLogs/{cmtId}` (chung ID) | Không đổi trạng thái task | `action: 'comment'` *(nguyên tử)* | Viewer hoặc tài khoản khóa → `403`. Lỗi mạng → **giữ nguyên nội dung bình luận đang gõ**. |
-| **W8** | Lưu trữ mềm / Khôi phục | Admin, Moderator | `expectedVersion === db.version` | `archivedAt = now/null`, `archivedBy = uid/null`, `version + 1` | Đóng băng (`archived`) hoặc Hoạt động lại | `action: 'archive'` hoặc `'restore'` | Member/Viewer → `403`. Khi đã lưu trữ: biến mất khỏi KPI Tổng quan, Việc của tôi, Trung tâm Tài liệu và tiến độ việc cha; vẫn xem được qua bộ lọc "Đã lưu trữ". |
+| **W1** | Tạo Việc chính | Admin, Moderator | `parentId = null`, `title` không rỗng *(UI ẩn `'Hoàn thành'`; Rules không cấm Admin/Mod tạo `'Hoàn thành'`)* | Tạo `tasks/{id}` (`version=1`, `archivedAt=null`) | `Chưa bắt đầu` / `Đang làm` / `Chờ duyệt` / `Tạm dừng` *(hoặc `'Hoàn thành'` qua Rules/import)* | `action: 'create'` *(Service Layer ghi kèm trong `writeBatch`)* | Member/Viewer → `403`. UI không hiển thị lựa chọn `'Hoàn thành'`. |
+| **W2** | Tạo Việc con | Admin, Mod, hoặc Member được gán ở Việc cha | Cha tồn tại, `parent.parentId == null`, `parent.archivedAt == null`. Nếu là Member: `uid ∈ parent.assigneeUids`, `assigneeUids == [uid]`, `status != 'Hoàn thành'` | Tạo `tasks/{id}` (`version=1`), kế thừa `categoryId` từ cha | `Chưa bắt đầu` / `Đang làm` / `Chờ duyệt` / `Tạm dừng` | `action: 'create'` *(Service Layer ghi kèm trong `writeBatch`)* | Tạo dưới việc con (cấp 3) → `400/403`. Member gán cho người khác, tạo `'Hoàn thành'` hoặc tạo dưới cha chưa được gán → `403`. |
+| **W3** | Cập nhật tiến độ / Bước tiếp theo / Tài liệu | Admin, Mod, hoặc Member có `uid ∈ assigneeUids` | `task.archivedAt == null`, `expectedVersion === db.version`. Với Member không có `canApprove`: `prev.status != 'Hoàn thành'` và `next.status != 'Hoàn thành'` | Member chỉ sửa `status`, `nextStep`, `notes`, `referenceLinks`, `resultLinks` (**KHÔNG sửa `dueDate`**); Admin/Mod sửa toàn bộ; `version + 1` | Giữ nguyên hoặc đổi sang trạng thái không phải `Hoàn thành` | `action: 'update'` hoặc `'status_change'` *(Service Layer ghi trong `runTransaction`)* | `expectedVersion !== db.version` → trả `CONFLICT` (`409`), **bảo toàn 100% draft UI**. Member sửa `dueDate` hoặc trường quản trị (`assigneeUids`, `categoryId`...) → `403`. |
+| **W4** | Gửi duyệt (Handoff) | Admin, Mod, hoặc Member được gán | `task.archivedAt == null`, `expectedVersion === db.version` | `status = 'Chờ duyệt'`, `version + 1` (+ tùy chọn `resultLinks`, `nextStep`) | `Chờ duyệt` | `action: 'status_change'` *(Service Layer ghi trong `runTransaction`)* | Xung đột version → `CONFLICT`, giữ draft. Task lập tức xuất hiện trong Watchlist Tổng quan (gắn `Cần bạn duyệt` cho người có quyền duyệt). |
+| **W5** | Phê duyệt Hoàn thành (hoặc mở lại từ Hoàn thành) | Admin, Mod, hoặc Member có `canApprove=true` VÀ (`uid ∈ assigneeUids` **HOẶC** `uid ∈ approverUids`) *(hiện trạng)* | `task.archivedAt == null`, `expectedVersion === db.version` | `status = 'Hoàn thành'` (hoặc trạng thái mở lại), `version + 1` *(Member chỉ nằm trong `approverUids` chỉ sửa được `status` & `nextStep`)* | `Hoàn thành` (hoặc trạng thái mở lại) | `action: 'approve'` *(Service Layer ghi trong `runTransaction`)* | Member không thỏa điều kiện duyệt → UI khóa nút + DB/Server từ chối `403`. Tiến độ việc cha tăng tự động, nhưng việc cha không tự đóng. `[Đề xuất tái triển khai]`: bỏ nhánh tự duyệt theo `assignee_uids` cho CTV. |
+| **W6** | Yêu cầu sửa lại (Return) | Admin, Mod, hoặc người được duyệt/gán *(nếu task đang `'Hoàn thành'` thì chỉ người có quyền duyệt mới được mở lại)* | `task.archivedAt == null`, `expectedVersion === db.version` | `status = 'Đang làm'` (hoặc `'Tạm dừng'`), `version + 1` + khuyến nghị kèm `comment` lý do | `Đang làm` / `Tạm dừng` | `action: 'status_change'` (+ `'comment'` nếu có góp ý) | Xung đột version → `CONFLICT`, giữ draft. |
+| **W7** | Thêm Góp ý | Admin, Mod, Member đang hoạt động | `task` tồn tại, `trim(content)` từ 1..2000 ký tự | Tạo `comments/{cmtId}` + `activityLogs/{cmtId}` (chung ID ở Service Layer) | Không đổi trạng thái task | `action: 'comment'` *(Service Layer ghi trong `writeBatch`; Rules chặn log mồ côi nhưng không ép ngược comment → log)* | Viewer hoặc tài khoản khóa → `403`. Lỗi mạng → **giữ nguyên nội dung bình luận đang gõ**. |
+| **W8** | Lưu trữ mềm / Khôi phục | Admin, Moderator | Task tồn tại *(Service Layer đọc `version` hiện tại trong `runTransaction` và tăng `version + 1`)* | `archivedAt = now/null`, `archivedBy = displayName/null`, `version + 1` | Đóng băng (`archived`) hoặc Hoạt động lại | `action: 'archive'` hoặc `'restore'` *(Service Layer ghi trong `runTransaction`)* | Member/Viewer → `403`. Khi đã lưu trữ: biến mất khỏi KPI Tổng quan, Việc của tôi, Trung tâm Tài liệu và tiến độ việc cha; vẫn xem được qua bộ lọc "Đã lưu trữ". |
 | **W9** | Đổi tên chính thức / Khóa thành viên | Admin | Không cho Admin tự khóa chính mình | Cập nhật `/users/{uid}` + đồng bộ `/memberDirectory/{uid}` | Tên mới cập nhật toàn hệ thống; nếu `isActive=false` → ngắt truy cập tức thì | *(Có thể thêm `admin_audit_logs` ở hệ thống đích `[Đề xuất tái triển khai]`)* | Moderator/Member/Viewer → `403`. |

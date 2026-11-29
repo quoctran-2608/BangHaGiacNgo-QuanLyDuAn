@@ -101,21 +101,24 @@ function getEffectiveCategory(task, allTasks, categories): { id: string | null; 
 
 ## D.4. Quy tắc Quá hạn (`isTaskOverdue`)
 
+- **`[Hiện trạng mã nguồn]`** (`src/utils/taskHelpers.ts`, dòng 179–186):
 ```ts
-function isTaskOverdue(task, referenceDate = new Date()): boolean {
-  if (task.archivedAt !== null) return false;
-  if (task.status === 'Hoàn thành') return false;
-  if (!task.dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(task.dueDate)) return false;
-
-  // So sánh theo ngày địa phương (YYYY-MM-DD), KHÔNG so sánh giờ UTC
-  const todayStr = formatLocalYYYYMMDD(referenceDate);
+export function isTaskOverdue(task: TaskItem, referenceDate?: Date): boolean {
+  if (!task.dueDate || task.status === 'Hoàn thành' || task.archivedAt) {
+    return false;
+  }
+  const now = referenceDate ? new Date(referenceDate) : new Date();
+  // LƯU Ý HIỆN TRẠNG: dùng ngày UTC (YYYY-MM-DD từ toISOString), KHÔNG phải ngày địa phương!
+  const todayStr = now.toISOString().slice(0, 10);
   return task.dueDate < todayStr;
 }
 ```
-- **Biên (Edge cases)**:
-  - `dueDate === todayStr` (đến hạn hôm nay) → **chưa quá hạn** (`false`).
-  - `dueDate < todayStr` và `status === 'Hoàn thành'` → **không quá hạn** (`false`).
+- **Biên (Edge cases) theo hiện trạng**:
+  - `dueDate === todayStr` (trùng ngày hiện tại theo UTC) → **chưa quá hạn** (`false`).
+  - `dueDate < todayStr` và `status === 'Hoàn thành'` hoặc `archivedAt != null` → **không quá hạn** (`false`).
   - `dueDate < todayStr` và `status === 'Tạm dừng'` hoặc `status === null` → **có tính quá hạn** (`true`).
+  - **Hệ quả cần biết của UTC**: Trong khung `00:00–06:59` giờ Việt Nam (`UTC+7`), `now.toISOString().slice(0, 10)` vẫn trả về ngày hôm qua theo UTC, nên công việc có hạn là ngày hôm qua giờ VN sẽ trễ tối đa 7 giờ mới chuyển cờ quá hạn.
+- **`[Đề xuất tái triển khai]`**: Khi dựng trên `ketoandieutam.vn`, nên cải tiến so sánh theo **múi giờ nghiệp vụ tường minh (`Asia/Ho_Chi_Minh`)** (VD: `Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(now)`) thống nhất giữa Client và Cloudflare Pages Functions để tránh lệch ngày lúc sáng sớm GMT+7.
 
 ---
 
@@ -140,16 +143,16 @@ function isTaskOverdue(task, referenceDate = new Date()): boolean {
 
 ## D.6. Quy tắc Phê duyệt & Bàn giao (`canUserApproveTask`, `canUserEditTask`, `canUserCreateSubtaskInParent`)
 
-Mọi hàm kiểm tra quyền đều phải được **thực thi trùng khớp 100% ở cả Backend/DB Rules và Frontend UI**:
+### 1. Logic phân quyền thực tế `[Hiện trạng mã nguồn]`
+Đối chiếu trực tiếp từ `src/utils/taskHelpers.ts` (dòng 298–356), `src/services/firestoreService.ts` (dòng 1129–1147) và `firestore.rules` (dòng 112–121, 318–416):
 
 ```ts
 // 1. Điều phối/Quản trị
 isTaskManagerRole(user) := user.isActive && (user.role === 'admin' || user.role === 'moderator')
 
-// 2. Quyền chỉnh sửa công việc
+// 2. Quyền chỉnh sửa công việc (UI/helper; phía Rules chặn thêm nếu prev.archivedAt !== null đối với member)
 canUserEditTask(user, task) :=
   user.isActive &&
-  task.archivedAt === null &&
   (
     isTaskManagerRole(user) ||
     (user.role === 'member' && task.assigneeUids.includes(user.uid))
@@ -165,7 +168,7 @@ canUserCreateSubtaskInParent(user, parentTask) :=
     (user.role === 'member' && parentTask.assigneeUids.includes(user.uid))
   )
 
-// 4. Quyền phê duyệt chuyển sang 'Hoàn thành'
+// 4. Quyền phê duyệt (và mở lại từ 'Hoàn thành') — ĐỐI CHIẾU CHÍNH XÁC MÃ NGUỒN
 canUserApproveTask(user, task) :=
   user.isActive &&
   (
@@ -174,20 +177,31 @@ canUserApproveTask(user, task) :=
     (
       user.role === 'member' &&
       user.canApprove === true &&
-      Array.isArray(task.approverUids) &&
-      task.approverUids.includes(user.uid)
+      (
+        task.assigneeUids.includes(user.uid) ||       // <-- nhánh 1: được gán thực hiện task
+        (task.approverUids?.includes(user.uid) ?? false) // <-- nhánh 2: được ủy quyền duyệt task
+      )
     )
   )
 ```
 
-**Ràng buộc trường khi `member` cập nhật task** (không phải Manager):
-- `member` **chỉ được sửa** các trường tác nghiệp: `status`, `nextStep`, `notes`, `referenceLinks`, `resultLinks`, `dueDate` (theo rules hiện hành kiểm tra whitelist trường thay đổi), `version` (+1), `updatedAt`, `updatedBy`, `updatedByUid`.
-- `member` **KHÔNG được sửa**: `parentId`, `displayCode`, `sortOrder`, `categoryId`, `category`, `assigneeUids`, `assignees`, `approverUids`, `archivedAt`, `archivedBy`, `reviewFlags`.
-- `member` **KHÔNG được đổi `status` thành `'Hoàn thành'`** trừ khi `canUserApproveTask(user, task) === true`.
-- `member` khi tạo **Việc con**:
-  - `parentId` bắt buộc thuộc một việc cha mà `member.uid ∈ parent.assigneeUids`.
-  - `assigneeUids` bắt buộc bằng đúng `[member.uid]` (chỉ tự gán cho chính mình, không được gán hộ người khác).
-  - `status` khởi tạo **không được là `'Hoàn thành'`**.
+### 2. Ràng buộc trường & tạo mới theo vai trò `[Hiện trạng mã nguồn]`
+- **Khi `member` cập nhật công việc đã tồn tại (`firestore.rules` dòng 390–414 & `firestoreService.ts` dòng 1129–1147)** — có đúng **2 nhánh cập nhật**:
+  - **Nhánh A — `member` được gán thực hiện (`uid ∈ prev.assigneeUids`, `prev.archivedAt === null`)**:
+    - **Chỉ được sửa** đúng whitelist: `status`, `nextStep`, `notes`, `referenceLinks`, `resultLinks`, `version` (`+1`), `updatedAt`, `updatedBy`, `updatedByUid`.
+    - **KHÔNG được sửa `dueDate`** (cả `firestore.rules` lẫn `firestoreService.ts` đều giới hạn `dueDate` chỉ dành cho `admin`/`moderator`), cùng các trường quản trị: `parentId`, `displayCode`, `sortOrder`, `title`, `categoryId`, `category`, `assigneeUids`, `assignees`, `approverUids`, `archivedAt`, `archivedBy`, `reviewFlags`, `isTestRecord`.
+    - **Ràng buộc `'Hoàn thành'`**: Nếu không phải `scopedApprover` (tức `canApprove === false`), `member` **không được đổi `status` thành `'Hoàn thành'`** và **cũng không được mở lại** một công việc đang có `prev.status === 'Hoàn thành'`. Nếu có `canApprove === true` (và đã nằm trong `assigneeUids`), điều kiện `scopedApprover` thỏa mãn nên được phép duyệt/mở lại.
+  - **Nhánh B — `member` là Scoped Approver KHÔNG nằm trong `assigneeUids` (`canApprove === true` VÀ `uid ∈ prev.approverUids`, `prev.archivedAt === null`)**:
+    - **Chỉ được sửa** tối thiểu: `status`, `nextStep`, `version` (`+1`), `updatedAt`, `updatedBy`, `updatedByUid` (không được sửa `notes`, `referenceLinks`, `resultLinks`, `dueDate`).
+- **Quy tắc tạo mới với trạng thái `'Hoàn thành'` — Chênh lệch giữa UI và Firestore Rules**:
+  - **Tầng UI (`src/components/NewTaskModal.tsx`, dòng 811)**: Ẩn `'Hoàn thành'` khỏi danh sách chọn trạng thái khởi tạo cho **tất cả vai trò** (`admin`, `moderator`, `member`).
+  - **Tầng Firestore Rules (`firestore.rules`, dòng 335–347)**:
+    - Với **`member`**: **Cấm cứng** `data.status != 'Hoàn thành'`, đồng thời bắt buộc `parentId != null` (cha hợp lệ có `member.uid ∈ parent.assigneeUids`) và `assigneeUids == [member.uid]`. (Lưu ý: khi *tạo mới* việc con, Rules cho phép `member` điền `dueDate` ban đầu theo schema `isValidTask`, nhưng sau khi đã tạo thì `member` không được sửa `dueDate` ở bước `update`.)
+    - Với **`admin` và `moderator`**: Rules **KHÔNG** cấm tạo mới với `status == 'Hoàn thành'` (cả việc cha lẫn việc con) để hỗ trợ kịch bản import dữ liệu lịch sử/công cụ quản trị.
+
+### 3. Đề xuất cải tiến khi tái triển khai `[Đề xuất tái triển khai]`
+- **Phân tách nhiệm vụ phê duyệt (Segregation of Duties)**: Đối với hệ thống cộng tác viên (`ketoandieutam.vn`), cân nhắc thu hẹp quyền duyệt của `member` chỉ còn `can_approve = true AND uid ∈ approver_uids` (loại bỏ nhánh tự duyệt qua `assignee_uids`) để CTV không tự nghiệm thu bài làm của chính mình.
+- **Đồng nhất chính sách tạo mới `'Hoàn thành'` & `dueDate`**: Chốt rõ tại API/RPC hệ thống đích: (a) giữ khóa `due_date` chỉ cho Admin/Moderator khi cập nhật (và quyết định có khóa cả lúc CTV tạo việc con hay không); (b) thống nhất xem Admin/Moderator có được tạo trực tiếp task `'Hoàn thành'` qua endpoint thông thường hay chỉ qua công cụ import riêng.
 
 ---
 
@@ -309,13 +323,24 @@ function resolveParentExpandedState(parentId, { hasActiveFilter, hasMatchingChil
 
 ## D.11. Tính nguyên tử (Atomicity), Kiểm soát Xung đột Phiên bản & Bảo toàn Bản nháp
 
-### 1. Mọi ghi dữ liệu đều nguyên tử cùng `activityLogs`
-| Thao tác | Cơ chế nguyên tử nguồn | Payload `activityLogs` đi kèm |
+### 1. Phân biệt rõ cơ chế nguyên tử ở Service Layer vs Mức cưỡng chế của Firestore Rules `[Hiện trạng mã nguồn]`
+
+**a) Tầng ứng dụng — Service Layer (`src/services/firestoreService.ts`)**:  
+Mọi hàm ghi chính thức của ứng dụng đều gom thao tác dữ liệu và ghi `activityLogs` vào **cùng 1 `writeBatch` hoặc `runTransaction`**:
+
+| Thao tác | Cơ chế thực thi trong `firestoreService.ts` | Payload `activityLogs` đi kèm |
 | :--- | :--- | :--- |
 | Tạo công việc | `writeBatch` (`tasks/{id}` + `activityLogs/{logId}`) | `action: 'create'` |
 | Cập nhật công việc | `runTransaction` (đọc `tasks/{id}` → check `version` → update `version + 1` → tạo `activityLogs/{logId}`) | `'approve'` nếu đổi sang `Hoàn thành`; `'status_change'` nếu đổi trạng thái; ngược lại `'update'` |
-| Lưu trữ / Khôi phục | `runTransaction` (check `version` → cập nhật `archivedAt/archivedBy` + `version + 1` → tạo `activityLogs`) | `'archive'` hoặc `'restore'` |
+| Lưu trữ / Khôi phục | `runTransaction` (đọc `version` hiện tại → cập nhật `archivedAt/archivedBy` + `version + 1` → tạo `activityLogs`) | `'archive'` hoặc `'restore'` |
 | Thêm góp ý | `writeBatch` (`comments/{cmtId}` + `activityLogs/{cmtId}` dùng chung ID) | `action: 'comment'`, tóm tắt nội dung cắt gọn |
+
+**b) Tầng bảo mật máy chủ — `firestore.rules` (Cưỡng chế MỘT CHIỀU)**:  
+- **Chiều `activityLogs -> tasks/comments` (ĐÃ CƯỠNG CHẾ CỨNG)**: Hàm `canCreateActivityLog` (dòng 418–445) bắt buộc `existsAfter(tPath)` với `updatedAt == request.time && updatedByUid == request.auth.uid`, **HOẶC** `action == 'comment'` kèm `existsAfter(cPath)` (cùng ID) với `authorUid == request.auth.uid && createdAt == request.time`. Nhờ đó, **mọi nỗ lực ghi `activityLogs` mồ côi hoặc giả mạo đều bị chặn tuyệt đối ở DB**.
+- **Chiều `tasks/comments -> activityLogs` (CHƯA CƯỠNG CHẾ Ở RULES)**: Các hàm `canCreateTask`, `canUpdateTask` và `comments.allow create` **không** kiểm tra `existsAfter(.../activityLogs/...)` (vì `logId` của task dùng timestamp động nên Rules không thể suy ra đường dẫn trước). Do đó, một client gọi thẳng Firestore SDK bỏ qua `firestoreService.ts` về mặt kỹ thuật vẫn có thể tạo/sửa `task` hoặc tạo `comment` **mà không tạo `activityLog`**.
+
+**c) Cải tiến khuyến nghị khi tái triển khai `[Đề xuất tái triển khai]`**:  
+Trên **Supabase PostgreSQL + Cloudflare Pages Functions**, nâng cấp lên **cưỡng chế HAI CHIỀU tuyệt đối ở tầng cơ sở dữ liệu**: khóa quyền ghi trực tiếp từ client và thực thi mọi mutation qua **PostgreSQL RPC Function** hoặc **PostgreSQL `AFTER INSERT/UPDATE` Trigger** tự động sinh `task_activity_logs` trong cùng SQL transaction — đảm bảo không một bản ghi task/comment nào có thể được ghi mà thiếu nhật ký kiểm toán.
 
 ### 2. Xử lý xung đột phiên bản (`CONFLICT:`) & Bảo toàn bản nháp
 ```text

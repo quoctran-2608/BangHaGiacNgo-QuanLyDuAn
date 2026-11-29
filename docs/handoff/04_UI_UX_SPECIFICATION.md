@@ -237,7 +237,7 @@ MOBILE (< 640px, tối ưu 375px–430px — V2.1 & V2.2):
 - **Cấu trúc 3 phần rõ ràng**:
   1. **Công việc**: Chuyển đổi `Việc chính` / `Việc con` (với `member`, khóa cứng ở `Việc con`), bộ chọn việc cha có ô tìm kiếm (chỉ hiện các việc cha hợp lệ theo RBAC), mã hiển thị tự gợi ý (`displayCode`), tiêu đề, hạng mục (tự khóa/kế thừa nếu là việc con).
   2. **Phân công**: Với Admin/Mod: chọn nhiều `assigneeUids` + tùy chọn `approverUids` từ danh sách thành viên hoạt động; với `member`: tự động gán duy nhất chính mình.
-  3. **Theo dõi**: Trạng thái ban đầu (**loại bỏ `'Hoàn thành'`**), Hạn hoàn thành (`YYYY-MM-DD`), Bước tiếp theo, Ghi chú.
+  3. **Theo dõi**: Trạng thái ban đầu (**UI ẩn `'Hoàn thành'` cho mọi vai trò**; phía `firestore.rules` cấm cứng `status != 'Hoàn thành'` cho `member`, còn Admin/Moderator được phép ở tầng Rules cho nhu cầu import/quản trị), Hạn hoàn thành (`YYYY-MM-DD`), Bước tiếp theo, Ghi chú.
 - **Bảo vệ đóng nhầm**: Nếu người dùng đã gõ tiêu đề/nội dung rồi bấm Hủy hoặc backdrop → hỏi xác nhận bỏ bản nháp.
 
 ---

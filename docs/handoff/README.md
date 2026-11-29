@@ -11,7 +11,7 @@
 | Hạng mục | Giá trị |
 | :--- | :--- |
 | **Ngày chốt tài liệu** | `2026-11-28` |
-| **Commit Hash nguồn** | `[Chưa kiểm chứng]` — Môi trường chứa mã nguồn hiện tại không có thư mục `.git` (`git rev-parse HEAD` trả về không phải git repository). Chủ dự án cần tự ghi bổ sung Commit SHA từ GitHub khi đưa bộ tài liệu vào nhánh phát hành. |
+| **Commit Hash nguồn** | `c0f55494c883ff9df5dcbed151cbaeef3eeefada` *(baseline mã nguồn đã được chốt; lưu ý môi trường container thực thi không chứa thư mục `.git` nên giá trị này được ghi nhận theo bản phát hành đối chiếu).* |
 | **Phạm vi mã nguồn đã phân tích** | 100% tệp mã nguồn hoạt động: `firestore.rules`, `firebase-blueprint.json`, `security_spec.md`, `server.ts`, `server/mcp/*` (9 tệp), `src/**/*` (27 tệp), `firestore.rules.test.ts` (22 nhóm kiểm thử), `server/mcp/mcp.test.ts` (13 nhóm kiểm thử), `package.json`, `src/index.css`, `src/styles/tokens.ts`. |
 | **Trạng thái kiểm thử tham chiếu** | Bộ quy tắc bảo mật và nghiệp vụ có 22 test case trong `firestore.rules.test.ts` và 13 test case trong `server/mcp/mcp.test.ts` (tổng 35 test case tự động). |
 | **Ảnh chụp màn hình trực tiếp (UI Screenshots)** | `[Chưa kiểm chứng]` — Môi trường thực thi không cài sẵn trình duyệt headless (`chromium` / `google-chrome` / `playwright` đều không tồn tại). Tài liệu bù đắp bằng **ASCII wireframe chuẩn theo breakpoint**, bảng **Design Token chính xác đến mã hex/px**, và mô tả chi tiết hành vi tương tác từng màn hình tại `04_UI_UX_SPECIFICATION.md`. |
@@ -56,10 +56,10 @@ Nếu Codex cần nắm bức tranh trong 60 giây trước khi đọc sâu từ
    - **5 Trạng thái chính thức** (`Chưa bắt đầu`, `Đang làm`, `Chờ duyệt`, `Tạm dừng`, `Hoàn thành`) tách biệt hoàn toàn với **Thiếu trạng thái (`status = null`)**.
    - **Cảnh báo chất lượng dữ liệu (`reviewFlags`)** gom vào badge riêng, tuyệt đối không hiển thị lặp `"Thiếu trạng thái"`.
 3. **Phân quyền gắn chặt định danh hệ thống (UID / User UUID), không bao giờ dựa vào tên hiển thị (display name)**:
-   - Mọi quyền sửa việc, tạo việc con, phê duyệt đều đối chiếu mảng `assigneeUids` / `approverUids` (hoặc bảng quan hệ N-N trong SQL).
+   - Mọi quyền sửa việc, tạo việc con, phê duyệt đều đối chiếu mảng `assigneeUids` / `approverUids` (hoặc bảng quan hệ N-N trong SQL). Lưu ý `[Hiện trạng mã nguồn]`: `member` có `canApprove = true` được duyệt khi `uid ∈ assigneeUids` **HOẶC** `uid ∈ approverUids`; `[Đề xuất tái triển khai]` có thể tách bạch chỉ dùng `approver_uids` nếu hệ thống CTV cấm tự duyệt.
    - Danh bạ hiển thị công khai (`memberDirectory` / SQL view công khai) tách biệt hoàn toàn khỏi bảng tài khoản chứa email/PII (`users`).
 4. **Tính nguyên tử (Atomicity) + Chống ghi đè lạc quan (Optimistic Concurrency)**:
-   - Tạo/cập nhật/bình luận công việc luôn đi kèm ghi `activityLogs` trong cùng một transaction/batch.
+   - `[Hiện trạng mã nguồn]`: Tầng Service (`firestoreService.ts`) luôn ghi `activityLogs` nguyên tử trong cùng `writeBatch`/`runTransaction` với thao tác task/comment, trong khi `firestore.rules` cưỡng chế **một chiều** (chặn tuyệt đối log mồ côi, nhưng chưa chặn client bỏ qua service để ghi task/comment không kèm log). `[Đề xuất tái triển khai]`: Nâng lên cưỡng chế **hai chiều** ở tầng DB bằng PostgreSQL RPC/Trigger.
    - Mọi thao tác cập nhật kiểm tra `version` (nếu lệch → báo xung đột `CONFLICT`, cho phép tải bản mới nhất mà **không làm mất bản nháp đang gõ**).
 5. **Tách riêng 2 nhóm tài liệu**: `referenceLinks` (Tài liệu tham khảo / đầu vào) và `resultLinks` (Tài liệu kết quả / đầu ra), có kiểm tra URL `http(s)` và cảnh báo trùng lặp URL nhưng không chặn lưu cứng.
 6. **Các quyết định UX đã được thực chiến chứng minh (V2.0–V2.3)**:

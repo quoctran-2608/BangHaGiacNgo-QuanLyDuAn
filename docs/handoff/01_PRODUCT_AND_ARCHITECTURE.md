@@ -30,7 +30,7 @@ Hệ thống vận hành theo đúng **4 vai trò chính thức** kèm cờ phê
 | :--- | :--- | :--- | :--- |
 | **`admin`** | Quản trị viên cao nhất | Chủ hệ thống / Quản trị vận hành | Toàn quyền tài khoản thành viên, lời mời, cài đặt hệ thống (mở/đóng đăng nhập tự do), sao lưu JSON, quản lý hạng mục và toàn bộ công việc, mặc định có quyền duyệt. |
 | **`moderator`** | Điều phối viên (`isTaskManager`) | Trưởng nhóm / Điều phối CTV | Quản lý toàn bộ **Hạng mục** và toàn bộ **Công việc** (tạo việc cha/con, gán người, lưu trữ, phê duyệt `Hoàn thành`). **Không** được sửa vai trò/khóa tài khoản, gửi lời mời hay sửa cài đặt Admin. |
-| **`member`** | Thành viên thực thi | Cộng tác viên (CTV) chính thức | Xem toàn bộ dự án (hoặc theo phạm vi dự án ở hệ thống đích `[Chưa kiểm chứng]`), cập nhật các công việc được gán `UID`, tạo việc con trong việc cha được gán `UID`, bình luận. Nếu có `canApprove = true` và nằm trong `approverUids` của công việc thì được phê duyệt `Hoàn thành` cho công việc đó. |
+| **`member`** | Thành viên thực thi | Cộng tác viên (CTV) chính thức | Xem toàn bộ dự án (hoặc theo phạm vi dự án ở hệ thống đích `[Chưa kiểm chứng]`), cập nhật các trường tác nghiệp (`status`, `nextStep`, `notes`, liên kết — **không gồm `dueDate`**) trên công việc được gán `UID`, tạo việc con trong việc cha được gán `UID`, bình luận. `[Hiện trạng mã nguồn]`: Nếu có `canApprove = true` và nằm trong `assigneeUids` **HOẶC** `approverUids` của công việc thì được phê duyệt/mở lại `Hoàn thành` (nếu chỉ nằm trong `approverUids` thì chỉ sửa được `status` và `nextStep`). `[Đề xuất tái triển khai]`: Cân nhắc bỏ nhánh tự duyệt theo `assignee_uids` để đảm bảo phân tách nhiệm vụ (Segregation of Duties) cho CTV. |
 | **`viewer`** | Người xem chỉ đọc | CTV mới chưa nâng quyền / Khách hàng / Kiểm tra viên | Chỉ đọc dữ liệu công việc, tài liệu và góp ý. Tuyệt đối không tạo/sửa/xóa/bình luận. |
 
 ---
@@ -63,7 +63,7 @@ Hệ thống vận hành theo đúng **4 vai trò chính thức** kèm cờ phê
    - Kiểm soát xung đột phiên bản (`version`) theo thời gian thực kèm nút tải bản mới nhất mà không làm mất dữ liệu đang nhập.
 6. **Tạo công việc mới (`NewTaskModal`)**:
    - Admin/Moderator chọn tạo `Việc chính` hoặc `Việc con`; Member tự động khóa ở chế độ `Việc con` và chỉ chọn được các việc cha mà mình đang nằm trong `assigneeUids`.
-   - Tự động gợi ý `displayCode` (VD: `4.6`), tự động kế thừa `categoryId` từ việc cha, loại trừ trạng thái `Hoàn thành` khi khởi tạo.
+   - Tự động gợi ý `displayCode` (VD: `4.6`), tự động kế thừa `categoryId` từ việc cha; tầng **UI** ẩn trạng thái `Hoàn thành` khi khởi tạo cho mọi vai trò (lưu ý: ở tầng `firestore.rules`, lệnh cấm `status != 'Hoàn thành'` khi tạo mới chỉ áp dụng cứng cho `member`, còn `admin`/`moderator` vẫn được phép về mặt Rules để phục vụ import/quản trị).
 7. **Trung tâm Tài liệu (`DocumentsView`)**:
    - Tổng hợp toàn bộ liên kết từ các công việc đang hoạt động (tự động ẩn liên kết của công việc đã lưu trữ hoặc bản ghi test).
    - Chia rõ 2 nhóm Tham khảo vs Kết quả, bộ lọc rà soát (thiếu URL, tên chung chung, URL trùng giữa các công việc), chế độ xem Danh sách/Thẻ, và modal thêm/sửa/xóa tài liệu trực tiếp vào công việc đích kèm kiểm soát `version`.
@@ -80,9 +80,9 @@ Hệ thống vận hành theo đúng **4 vai trò chính thức** kèm cờ phê
 
 ### A.4. Luồng giá trị chính (Core User Journeys) `[Hiện trạng mã nguồn]`
 
-1. **Luồng Giao việc & Khởi tạo**: Admin/Moderator tạo Hạng mục → tạo Việc chính (hoặc phân rã Việc con) → gán `assigneeUids` + `approverUids` + `dueDate` + `referenceLinks` → hệ thống ghi atomically cả task và log `create`.
+1. **Luồng Giao việc & Khởi tạo**: Admin/Moderator tạo Hạng mục → tạo Việc chính (hoặc phân rã Việc con) → gán `assigneeUids` + `approverUids` + `dueDate` + `referenceLinks` → Service Layer ghi nguyên tử cả task và log `create` trong cùng `writeBatch`.
 2. **Luồng Thực thi cá nhân**: Member mở `Việc của tôi` → xem nhóm ưu tiên (Quá hạn / Cần chú ý) → cập nhật `Bước tiếp theo` hoặc mở `TaskDetailDrawer` gắn `resultLinks` → đổi trạng thái sang `Đang làm` rồi `Chờ duyệt`.
-3. **Luồng Phê duyệt & Đóng việc**: Admin/Moderator (hoặc Member có `canApprove = true` nằm trong `approverUids`) mở `Tổng quan` → thấy mục `Cần bạn duyệt` trong Watchlist → bấm mở chi tiết, kiểm tra `resultLinks` và góp ý → chuyển trạng thái sang `Hoàn thành` (hoặc chuyển lại `Đang làm` kèm góp ý yêu cầu chỉnh sửa).
+3. **Luồng Phê duyệt & Đóng việc**: Admin/Moderator (hoặc Member có `canApprove = true` nằm trong `assigneeUids` hoặc `approverUids` theo hiện trạng mã nguồn) mở `Tổng quan` → thấy mục `Cần bạn duyệt` trong Watchlist → bấm mở chi tiết, kiểm tra `resultLinks` và góp ý → chuyển trạng thái sang `Hoàn thành` (hoặc chuyển lại `Đang làm` kèm góp ý yêu cầu chỉnh sửa).
 4. **Luồng Rà soát chất lượng dữ liệu**: Điều phối mở `Tổng quan` (dải Cần rà soát) hoặc `Trung tâm Tài liệu` (bộ lọc Cần rà soát) → phát hiện việc thiếu trạng thái (`status = null`), thiếu người thực hiện, liên kết thiếu URL hoặc URL trùng → nhảy trực tiếp vào task để hoàn thiện.
 
 ---
