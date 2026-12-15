@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getRedirectResult,
   onAuthStateChanged,
@@ -122,6 +122,43 @@ function formatActionError(err: unknown): string {
   return raw;
 }
 
+function extractFirebaseAuthErrorCode(err: unknown): string {
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    typeof (err as { code?: unknown }).code === 'string'
+  ) {
+    return (err as { code: string }).code;
+  }
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  const matched = message.match(/\((auth\/[a-z0-9-]+)\)/i);
+  return matched ? matched[1].toLowerCase() : '';
+}
+
+export function formatGoogleSignInError(err: unknown): string {
+  const code = extractFirebaseAuthErrorCode(err);
+
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+      return 'Cửa sổ đăng nhập Google đã bị đóng trước khi hoàn tất. Vui lòng thử đăng nhập lại; nếu bạn đang mở trang từ Telegram, Zalo hoặc mạng xã hội, hãy mở liên kết này bằng Safari hoặc Chrome.';
+    case 'auth/popup-blocked':
+      return 'Trình duyệt đang chặn cửa sổ đăng nhập Google. Vui lòng cho phép cửa sổ bật lên rồi thử lại, hoặc chủ động chọn nút chuyển hướng đăng nhập Google bên dưới.';
+    case 'auth/cancelled-popup-request':
+      return 'Yêu cầu đăng nhập trước đó đã bị hủy do có thao tác đăng nhập trùng thời điểm. Vui lòng bấm đăng nhập lại một lần.';
+    case 'auth/operation-not-supported-in-this-environment':
+      return 'Trình duyệt hiện tại không hỗ trợ đăng nhập Google trực tiếp trong môi trường này. Vui lòng sao chép liên kết và mở bằng Safari hoặc Chrome.';
+    case 'auth/web-storage-unsupported':
+      return 'Trình duyệt đang chặn cookie hoặc bộ nhớ lưu phiên đăng nhập. Vui lòng tắt chế độ ẩn danh/chặn cookie hoặc mở trang bằng Safari/Chrome.';
+    case 'auth/unauthorized-domain':
+      return 'Tên miền hiện tại chưa được cấp phép đăng nhập Google. Vui lòng truy cập đúng địa chỉ chính thức của dự án hoặc liên hệ Quản trị viên.';
+    case 'auth/network-request-failed':
+      return 'Không thể kết nối tới máy chủ đăng nhập Google. Vui lòng kiểm tra kết nối mạng và thử lại.';
+    default:
+      return 'Không thể hoàn tất đăng nhập Google lúc này. Vui lòng thử lại hoặc mở trang bằng Safari/Chrome.';
+  }
+}
+
 export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -129,6 +166,7 @@ export default function App() {
     null
   );
   const [authError, setAuthError] = useState<string | null>(null);
+  const signInInFlightRef = useRef(false);
 
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [categories, setCategories] = useState<CategoryItem[]>([]);
@@ -215,11 +253,15 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    getRedirectResult(auth).catch((err) => {
-      setAuthError(formatActionError(err));
+    let active = true;
+
+    void getRedirectResult(auth).catch((err) => {
+      if (!active) return;
+      setAuthError(formatGoogleSignInError(err));
     });
 
-    const unsub = onAuthStateChanged(auth, async (user) => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      if (!active) return;
       setAuthUser(user);
       if (!user) {
         setResolution(null);
@@ -232,10 +274,19 @@ export default function App() {
         setAuthLoading(false);
         return;
       }
-      await verifyMembership(user);
+      void verifyMembership(user);
     });
 
-    return () => unsub();
+    const handlePageShow = () => {
+      signInInFlightRef.current = false;
+    };
+    window.addEventListener('pageshow', handlePageShow);
+
+    return () => {
+      active = false;
+      window.removeEventListener('pageshow', handlePageShow);
+      unsub();
+    };
   }, [verifyMembership]);
 
   const currentUser = useMemo(() => {
@@ -438,34 +489,29 @@ export default function App() {
   ]);
 
   const handleSignInPopup = async () => {
+    if (signInInFlightRef.current) return;
+    signInInFlightRef.current = true;
     setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const code = (err as { code?: string })?.code ?? '';
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/cancelled-popup-request'
-      ) {
-        await signInWithRedirect(auth, googleProvider);
-        return;
-      }
-      setAuthError(
-        err instanceof Error ? err.message : 'Không thể đăng nhập bằng Google.'
-      );
+      setAuthError(formatGoogleSignInError(err));
+    } finally {
+      signInInFlightRef.current = false;
     }
   };
 
-  const handleSignInRedirect = async () => {
+  const handleSignInRedirect = async (): Promise<boolean> => {
+    if (signInInFlightRef.current) return false;
+    signInInFlightRef.current = true;
     setAuthError(null);
     try {
       await signInWithRedirect(auth, googleProvider);
+      return true;
     } catch (err) {
-      setAuthError(
-        err instanceof Error
-          ? err.message
-          : 'Không thể chuyển hướng đăng nhập Google.'
-      );
+      setAuthError(formatGoogleSignInError(err));
+      signInInFlightRef.current = false;
+      return false;
     }
   };
 
@@ -482,7 +528,12 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
-    await signOut(auth);
+    setAuthError(null);
+    try {
+      await signOut(auth);
+    } catch (err) {
+      setAuthError(formatActionError(err));
+    }
   };
 
   const selectedTask = useMemo(() => {
