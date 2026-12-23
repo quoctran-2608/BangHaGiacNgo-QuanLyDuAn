@@ -173,7 +173,7 @@ test('Cloudflare workerd native runtime: /health, /preview, SQLite DO migration 
 
     // 4 & 10. Cron handler executes under workerd; disabled flag prevents any Telegram send
     const scheduledRes = await mf1.dispatchFetch(
-      'https://tbhgn-notifier.local/cdn-cgi/handler/scheduled?cron=*/5+*+*+*+*'
+      'https://tbhgn-notifier.local/cdn-cgi/local/scheduled?cron=*/5+*+*+*+*'
     );
     assert.equal(scheduledRes.status, 200);
     assert.equal(capturedOutbound.length, 0, 'Disabled flag must prevent any scheduled Telegram send');
