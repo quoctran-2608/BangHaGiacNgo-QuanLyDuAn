@@ -6,6 +6,7 @@ import type {
   TaskItem,
   TaskStatus,
 } from '../types/project.js';
+import { getVietnamDateIso } from '../../shared/lunarCalendar.js';
 
 export interface StatusStyleMeta {
   label: string;
@@ -181,7 +182,7 @@ export function isTaskOverdue(task: TaskItem, referenceDate?: Date): boolean {
     return false;
   }
   const now = referenceDate ? new Date(referenceDate) : new Date();
-  const todayStr = now.toISOString().slice(0, 10);
+  const todayStr = getVietnamDateIso(now);
   return task.dueDate < todayStr;
 }
 

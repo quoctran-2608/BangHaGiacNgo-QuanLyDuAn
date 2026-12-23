@@ -154,6 +154,7 @@ export type AppRoute =
   | 'overview'
   | 'tasks'
   | 'my-tasks'
+  | 'calendar'
   | 'documents'
   | 'categories'
   | 'members'

@@ -10,6 +10,7 @@ import {
 import { doc, onSnapshot } from 'firebase/firestore';
 import {
   AlertTriangle,
+  CalendarDays,
   CheckCircle2,
   ClipboardList,
   Download,
@@ -79,6 +80,7 @@ import { AuthGate } from './components/AuthGate';
 import { OverviewView } from './components/OverviewView';
 import { TasksView } from './components/TasksView';
 import { MyTasksView } from './components/MyTasksView';
+import { LunarCalendarView } from './components/LunarCalendarView';
 import { DocumentsView } from './components/DocumentsView';
 import { MembersView } from './components/MembersView';
 import { CategoriesView } from './components/CategoriesView';
@@ -985,6 +987,12 @@ export default function App() {
       icon: UserCheck,
     },
     {
+      id: 'calendar',
+      label: 'Lịch Âm – Dương',
+      shortLabel: 'Lịch',
+      icon: CalendarDays,
+    },
+    {
       id: 'documents',
       label: 'Tài liệu dự án',
       shortLabel: 'Tài liệu',
@@ -1021,6 +1029,11 @@ export default function App() {
     label: string;
     icon: React.FC<{ className?: string }>;
   }> = [
+    {
+      id: 'calendar',
+      label: 'Lịch Âm – Dương',
+      icon: CalendarDays,
+    },
     {
       id: 'members',
       label: 'Thành viên',
@@ -1408,6 +1421,16 @@ export default function App() {
               onSelectTask={(id) => setSelectedTaskId(id)}
               onNavigateToTasks={() => setRoute('tasks')}
               onQuickUpdate={handleQuickUpdate}
+            />
+          )}
+
+          {route === 'calendar' && (
+            <LunarCalendarView
+              tasks={tasks}
+              categories={categories}
+              members={members}
+              currentUser={currentUser}
+              onSelectTask={(id) => setSelectedTaskId(id)}
             />
           )}
 
