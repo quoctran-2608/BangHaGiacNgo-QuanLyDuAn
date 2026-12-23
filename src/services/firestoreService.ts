@@ -40,6 +40,7 @@ import {
   OfficialImportVerification,
   validateOfficialImportPreflight,
 } from '../utils/officialImport';
+import { computeTaskUpdateDiff } from '../../shared/taskActivityEvents';
 
 export const DEFAULT_TBHGN_CATEGORIES: Array<{
   id: string;
@@ -1060,6 +1061,7 @@ export async function createTaskInFirestore(
     currentUser,
     {
       taskId: `task_${generateUniqueSuffix()}`,
+      logId: `log_v1_${generateUniqueSuffix()}`,
       isTestRecord: false,
     }
   );
@@ -1095,8 +1097,6 @@ export async function updateTaskInFirestore(
   currentUser: ProjectMember
 ): Promise<{ newVersion: number }> {
   const taskRef = doc(db, 'tasks', taskId);
-  const logId = `log_${Date.now()}`;
-  const logRef = doc(db, 'tasks', taskId, 'activityLogs', logId);
 
   try {
     const result = await runTransaction(db, async (tx) => {
@@ -1115,9 +1115,17 @@ export async function updateTaskInFirestore(
         );
       }
 
-      const nextVersion = existing.version + 1;
       const isManager =
         currentUser.role === 'admin' || currentUser.role === 'moderator';
+
+      const diff = computeTaskUpdateDiff(existing, patch, isManager);
+      if (!diff.hasAnyChange) {
+        return { newVersion: existing.version };
+      }
+
+      const nextVersion = existing.version + 1;
+      const logId = `log_v${nextVersion}_${generateUniqueSuffix()}`;
+      const logRef = doc(db, 'tasks', taskId, 'activityLogs', logId);
 
       const updatePayload: Record<string, unknown> = {
         version: nextVersion,
@@ -1146,60 +1154,14 @@ export async function updateTaskInFirestore(
       if (patch.referenceLinks !== undefined) updatePayload.referenceLinks = patch.referenceLinks;
       if (patch.resultLinks !== undefined) updatePayload.resultLinks = patch.resultLinks;
 
-      const changes: string[] = [];
-      if (patch.status !== undefined && patch.status !== existing.status) {
-        changes.push(
-          `Trạng thái: ${existing.status ?? 'Chưa thiết lập'} -> ${
-            patch.status ?? 'Chưa thiết lập'
-          }`
-        );
-      }
-      if (
-        patch.nextStep !== undefined &&
-        (patch.nextStep ?? '') !== (existing.nextStep ?? '')
-      ) {
-        changes.push('Cập nhật bước tiếp theo');
-      }
-      if (isManager && patch.title && patch.title !== existing.title) {
-        changes.push('Đổi tên đầu việc');
-      }
-      if (isManager && patch.categoryId !== undefined && patch.categoryId !== existing.categoryId) {
-        changes.push('Cập nhật hạng mục');
-      }
-      if (isManager && patch.assigneeUids !== undefined) {
-        const prevUids = existing.assigneeUids ?? [];
-        const nextUids = patch.assigneeUids ?? [];
-        const addedUids = nextUids.filter((u) => !prevUids.includes(u));
-        const removedUids = prevUids.filter((u) => !nextUids.includes(u));
-        if (addedUids.length > 0 && removedUids.length > 0) {
-          changes.push(
-            `Đổi liên kết tài khoản UID (thu hồi ${removedUids.length} UID cũ, gán ${addedUids.length} UID mới)`
-          );
-        } else if (removedUids.length > 0) {
-          changes.push(
-            nextUids.length === 0
-              ? `Thu hồi ${removedUids.length} UID cũ (chuyển về Chưa liên kết tài khoản)`
-              : `Thu hồi ${removedUids.length} UID phân công`
-          );
-        } else if (addedUids.length > 0) {
-          changes.push(`Xác nhận liên kết ${addedUids.length} UID thực hiện`);
-        }
-      }
-
       tx.update(taskRef, updatePayload);
       tx.set(logRef, {
         id: logId,
         taskId,
         actorUid: currentUser.uid,
         actorName: currentUser.displayName,
-        action:
-          patch.status === 'Hoàn thành'
-            ? 'approve'
-            : patch.status !== undefined && patch.status !== existing.status
-            ? 'status_change'
-            : 'update',
-        summary:
-          changes.length > 0 ? changes.join(' · ') : 'Cập nhật thông tin công việc',
+        action: diff.action,
+        summary: diff.summary,
         createdAt: serverTimestamp(),
       });
 
@@ -1224,19 +1186,20 @@ export async function archiveOrRestoreTaskInFirestore(
   currentUser: ProjectMember
 ): Promise<void> {
   const taskRef = doc(db, 'tasks', taskId);
-  const logId = `log_${Date.now()}`;
-  const logRef = doc(db, 'tasks', taskId, 'activityLogs', logId);
 
   try {
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(taskRef);
       if (!snap.exists()) throw new Error('Không tìm thấy công việc.');
       const existingVersion = Number(snap.data().version ?? 1);
+      const nextVersion = existingVersion + 1;
+      const logId = `log_v${nextVersion}_${archive ? 'arch' : 'rest'}_${generateUniqueSuffix()}`;
+      const logRef = doc(db, 'tasks', taskId, 'activityLogs', logId);
 
       tx.update(taskRef, {
         archivedAt: archive ? serverTimestamp() : null,
         archivedBy: archive ? currentUser.displayName : null,
-        version: existingVersion + 1,
+        version: nextVersion,
         updatedAt: serverTimestamp(),
         updatedBy: currentUser.displayName,
         updatedByUid: currentUser.uid,
@@ -1766,7 +1729,7 @@ export async function assignMemberToTasksInFirestore(
           actorUid: adminUser.uid,
           actorName: adminUser.displayName,
           action: 'update',
-          summary: `Xác nhận giao việc cho ${member.displayName} (${member.email})`,
+          summary: `Người phụ trách: ${member.displayName}`,
           createdAt: nowTs,
         });
 

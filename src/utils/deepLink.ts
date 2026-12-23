@@ -23,3 +23,27 @@ export function resolveInitialRouteFromSearch(search: string): AppRoute {
   }
   return 'overview';
 }
+
+const SAFE_TASK_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * Safely parses an optional `/?task=<taskId>` deep link parameter.
+ * Only accepts Firestore-safe task IDs (`[A-Za-z0-9_-]{1,128}`) and never
+ * bypasses Firebase Authentication or RBAC.
+ */
+export function resolveInitialTaskIdFromSearch(search: string): string | null {
+  if (!search || typeof search !== 'string') {
+    return null;
+  }
+  try {
+    const params = new URLSearchParams(search);
+    const taskId = params.get('task')?.trim() ?? '';
+    if (taskId && SAFE_TASK_ID_RE.test(taskId)) {
+      return taskId;
+    }
+  } catch {
+    // Malformed search string safely ignored
+  }
+  return null;
+}
+

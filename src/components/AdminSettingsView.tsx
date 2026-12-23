@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
   Database,
   Download,
   FileJson,
@@ -8,7 +9,31 @@ import {
   Shield,
   Users,
 } from 'lucide-react';
+import { auth } from '../firebase';
 import { AuthSettings, ProjectMember } from '../types/project';
+import {
+  DEFAULT_TASK_NOTIFICATION_SETTINGS,
+  type TaskNotificationSettings,
+} from '../../shared/taskActivityEvents';
+
+interface TaskNotificationRuntimeInfo {
+  serverEnvEnabled: boolean;
+  workerConfigured: boolean;
+  firestoreBridgeReady: boolean;
+  statePersisted: boolean;
+  pollIntervalMs: number;
+  checkpointIso: string | null;
+  pendingRetries: number;
+}
+
+type NotificationBooleanKey =
+  | 'enabled'
+  | 'notifyCreate'
+  | 'notifyStatusAndComplete'
+  | 'notifyAssignee'
+  | 'notifyDueDate'
+  | 'notifyComment'
+  | 'notifyArchiveRestore';
 
 interface AdminSettingsViewProps {
   currentUser: ProjectMember;
@@ -21,6 +46,7 @@ interface AdminSettingsViewProps {
   onExportJSON: () => void;
   onNavigateToCategories: () => void;
   onNavigateToMembers: () => void;
+  onNotify?: (type: 'success' | 'error', text: string) => void;
   importPanel: React.ReactNode;
 }
 
@@ -35,10 +61,73 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   onExportJSON,
   onNavigateToCategories,
   onNavigateToMembers,
+  onNotify,
   importPanel,
 }) => {
   const isAdmin = currentUser.role === 'admin' && currentUser.isActive;
   const [togglingOpenLogin, setTogglingOpenLogin] = useState(false);
+
+  const [notifSettings, setNotifSettings] = useState<TaskNotificationSettings>(
+    DEFAULT_TASK_NOTIFICATION_SETTINGS
+  );
+  const [notifRuntime, setNotifRuntime] =
+    useState<TaskNotificationRuntimeInfo | null>(null);
+  const [notifLoading, setNotifLoading] = useState(false);
+  const [notifSavingKey, setNotifSavingKey] =
+    useState<NotificationBooleanKey | null>(null);
+  const [notifError, setNotifError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let cancelled = false;
+
+    const loadNotificationSettings = async () => {
+      setNotifLoading(true);
+      setNotifError(null);
+      try {
+        const idToken = await auth.currentUser?.getIdToken();
+        if (!idToken) {
+          throw new Error('Không lấy được phiên đăng nhập Quản trị viên.');
+        }
+        const resp = await fetch('/api/admin/notification-settings', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          settings?: TaskNotificationSettings;
+          runtime?: TaskNotificationRuntimeInfo;
+        };
+        if (!resp.ok || !data.settings) {
+          throw new Error(
+            data.error || `Không tải được cấu hình thông báo (HTTP ${resp.status}).`
+          );
+        }
+        if (!cancelled) {
+          setNotifSettings(data.settings);
+          setNotifRuntime(data.runtime ?? null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setNotifError(
+            err instanceof Error
+              ? err.message
+              : 'Không thể kết nối máy chủ để tải cấu hình thông báo Telegram.'
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setNotifLoading(false);
+        }
+      }
+    };
+
+    void loadNotificationSettings();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, currentUser.uid]);
 
   if (!isAdmin) {
     return (
@@ -58,10 +147,96 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
     }
   };
 
+  const handleUpdateNotificationSetting = async (
+    key: NotificationBooleanKey,
+    nextValue: boolean
+  ) => {
+    if (notifSavingKey) return;
+    setNotifSavingKey(key);
+    setNotifError(null);
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) {
+        throw new Error('Không lấy được phiên đăng nhập Quản trị viên.');
+      }
+      const resp = await fetch('/api/admin/notification-settings', {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ [key]: nextValue }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        settings?: TaskNotificationSettings;
+        runtime?: TaskNotificationRuntimeInfo;
+      };
+      if (!resp.ok || !data.settings) {
+        throw new Error(
+          data.error || `Không lưu được cấu hình thông báo (HTTP ${resp.status}).`
+        );
+      }
+      setNotifSettings(data.settings);
+      setNotifRuntime(data.runtime ?? null);
+      onNotify?.('success', 'Đã lưu cấu hình thông báo Telegram');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Không lưu được cấu hình thông báo Telegram.';
+      setNotifError(msg);
+      onNotify?.('error', msg);
+    } finally {
+      setNotifSavingKey(null);
+    }
+  };
+
   const activeCount = members.filter((m) => m.isActive).length;
   const moderatorCount = members.filter(
     (m) => m.isActive && m.role === 'moderator'
   ).length;
+
+  const notificationToggleItems: Array<{
+    key: Exclude<NotificationBooleanKey, 'enabled'>;
+    label: string;
+    description: string;
+  }> = [
+    {
+      key: 'notifyCreate',
+      label: 'Công việc mới',
+      description: 'Báo khi có thành viên tạo đầu việc hoặc việc con mới.',
+    },
+    {
+      key: 'notifyStatusAndComplete',
+      label: 'Thay đổi trạng thái, hoàn thành và mở lại',
+      description:
+        'Báo khi đổi trạng thái thực hiện, đánh dấu hoàn thành hoặc mở lại công việc.',
+    },
+    {
+      key: 'notifyAssignee',
+      label: 'Thay đổi người phụ trách',
+      description: 'Báo khi phân công hoặc thay đổi người phụ trách công việc.',
+    },
+    {
+      key: 'notifyDueDate',
+      label: 'Thay đổi hạn hoàn thành',
+      description: 'Báo khi đặt mới, điều chỉnh hoặc gỡ hạn hoàn thành.',
+    },
+    {
+      key: 'notifyComment',
+      label: 'Bình luận mới (tùy chọn)',
+      description:
+        'Mặc định tắt để tránh gửi nhiều tin. Nếu bật cần chỉ mục Collection Group trên activityLogs.createdAt.',
+    },
+    {
+      key: 'notifyArchiveRestore',
+      label: 'Lưu trữ / khôi phục công việc (tùy chọn)',
+      description:
+        'Mặc định tắt. Báo khi Admin hoặc Moderator lưu trữ hoặc khôi phục đầu việc.',
+    },
+  ];
 
   return (
     <div className="space-y-5">
@@ -71,7 +246,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
             Cài đặt quản trị
           </h1>
           <p className="text-xs sm:text-sm text-ink-muted mt-0.5">
-            Thiết lập đăng nhập hệ thống, sao lưu dữ liệu, nhập dữ liệu dự án và tổng quan phân quyền.
+            Thiết lập đăng nhập hệ thống, thông báo Telegram, sao lưu dữ liệu và tổng quan phân quyền.
           </p>
         </div>
 
@@ -152,6 +327,134 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* 2. Simple Telegram Task Notifications Settings */}
+      <section className="bg-white border border-nga-xam rounded-xl p-4 space-y-3.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h2 className="text-sm font-semibold text-huyen-lam flex items-center gap-2">
+              <Bell className="w-4 h-4 text-minh-kim-ink shrink-0" />
+              <span>Thông báo Telegram công việc</span>
+            </h2>
+            <p className="text-xs text-ink-muted">
+              Gửi tóm tắt tiếng Việt ngắn gọn vào nhóm chính thức BĂNG HÀ đến GIÁC NGỘ khi có cập nhật công việc mới. Nhiều thay đổi trong cùng một lần lưu được gộp thành 1 tin nhắn.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={notifSettings.enabled}
+            aria-label="Bật hoặc tắt thông báo Telegram công việc"
+            disabled={notifLoading || notifSavingKey !== null}
+            onClick={() =>
+              void handleUpdateNotificationSetting(
+                'enabled',
+                !notifSettings.enabled
+              )
+            }
+            className={`inline-flex items-center gap-2.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors shrink-0 min-h-[40px] disabled:opacity-50 ${
+              notifSettings.enabled
+                ? 'bg-huyen-lam text-white border-huyen-lam'
+                : 'bg-nga-thien text-huyen-lam border-nga-xam hover:bg-surface-muted'
+            }`}
+          >
+            <span
+              className={`w-8 h-4 rounded-full relative transition-colors ${
+                notifSettings.enabled ? 'bg-minh-kim' : 'bg-nga-xam'
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-transform ${
+                  notifSettings.enabled ? 'left-4' : 'left-0.5'
+                }`}
+              />
+            </span>
+            <span>
+              {notifSavingKey === 'enabled'
+                ? 'Đang lưu...'
+                : notifSettings.enabled
+                ? 'Đang BẬT'
+                : 'Đang TẮT'}
+            </span>
+          </button>
+        </div>
+
+        {notifRuntime && !notifRuntime.serverEnvEnabled && (
+          <div className="p-2.5 bg-surface-muted border border-nga-xam rounded-lg text-xs text-huyen-lam/85 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-minh-kim-ink shrink-0 mt-0.5" />
+            <span>
+              Tính năng gửi thông báo hiện đang tắt ở mức máy chủ (
+              <code className="font-mono text-[11px]">TASK_NOTIFIER_ENABLED=false</code>
+              ). Các tùy chọn bên dưới vẫn được lưu sẵn và chỉ bắt đầu gửi tin sau khi bật trên máy chủ và Cloudflare Worker. Lịch sử công việc cũ sẽ không bị gửi bù.
+            </span>
+          </div>
+        )}
+
+        {notifRuntime &&
+          notifRuntime.serverEnvEnabled &&
+          (!notifRuntime.workerConfigured || !notifRuntime.firestoreBridgeReady) && (
+            <div className="p-2.5 bg-minh-kim-soft border border-minh-kim-border rounded-lg text-xs text-minh-kim-ink flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Máy chủ chưa đủ cấu hình kết nối (
+                {!notifRuntime.workerConfigured ? 'thiếu TASK_NOTIFY_HMAC_SECRET' : ''}
+                {!notifRuntime.workerConfigured && !notifRuntime.firestoreBridgeReady
+                  ? ' và '
+                  : ''}
+                {!notifRuntime.firestoreBridgeReady
+                  ? 'chưa bật Service Account đọc Firestore'
+                  : ''}
+                ). Hệ thống sẽ chưa gửi tin cho tới khi hoàn tất cấu hình.
+              </span>
+            </div>
+          )}
+
+        {notifError && (
+          <div
+            role="alert"
+            className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900"
+          >
+            {notifError}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+          {notificationToggleItems.map((item) => {
+            const checked = notifSettings[item.key];
+            const busy = notifLoading || notifSavingKey !== null;
+            return (
+              <label
+                key={item.key}
+                className={`flex items-start gap-2.5 p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                  checked
+                    ? 'bg-nga-thien/70 border-minh-kim-border'
+                    : 'bg-white border-nga-xam hover:bg-nga-thien/40'
+                } ${busy ? 'opacity-60 pointer-events-none' : ''}`}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={busy}
+                  onChange={(e) =>
+                    void handleUpdateNotificationSetting(item.key, e.target.checked)
+                  }
+                  className="mt-0.5 h-4 w-4 rounded border-nga-xam accent-huyen-lam shrink-0"
+                />
+                <span className="min-w-0 space-y-0.5">
+                  <span className="block text-xs font-semibold text-huyen-lam">
+                    {item.label}
+                  </span>
+                  <span className="block text-[11px] text-ink-muted leading-relaxed">
+                    {item.description}
+                  </span>
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      </section>
+
 
       {/* 2. System Backup & Role Overview */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">

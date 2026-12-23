@@ -35,6 +35,8 @@ import {
   type TelegramSendResult,
 } from './adapters/telegram.js';
 import { buildDeliveryKey, computeDestinationKey } from './security.js';
+import type { TaskNotificationEventPayload } from '../../../shared/taskActivityEvents.js';
+import { formatTaskNotificationMessage } from './taskFormatter.js';
 
 export type DeliveryStatus =
   | 'pending'
@@ -228,6 +230,28 @@ export class LunarDeliveryRepository {
         nonce TEXT PRIMARY KEY,
         expires_at INTEGER NOT NULL
       )`
+    );
+    this.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS task_deliveries (
+        delivery_key TEXT PRIMARY KEY,
+        event_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        event_kind TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        destination_key TEXT NOT NULL,
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_retry_at TEXT,
+        telegram_message_id INTEGER,
+        sent_at TEXT,
+        last_error_code TEXT,
+        sending_lease_until TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`
+    );
+    this.storage.sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_task_deliveries_created_at ON task_deliveries(created_at)`
     );
     this.initialized = true;
   }
@@ -760,6 +784,339 @@ export class LunarDeliveryRepository {
     );
     return cursor.rowsWritten;
   }
+
+  // --- Isolated Task Notification Delivery Persistence (Phase 3B) ---
+
+  getTaskRecord(deliveryKey: string): TaskDeliveryRecord | null {
+    this.ensureSchema();
+    const rows = this.storage.sql
+      .exec<RawTaskDeliveryRow>(
+        `SELECT * FROM task_deliveries WHERE delivery_key = ? LIMIT 1`,
+        deliveryKey
+      )
+      .toArray();
+    return rows.length > 0 ? taskRowToRecord(rows[0]) : null;
+  }
+
+  claimTaskEventForDelivery(input: {
+    deliveryKey: string;
+    event: TaskNotificationEventPayload;
+    channel: string;
+    destinationKey: string;
+    now: Date;
+    maxAttempts?: number;
+    sendingLeaseMs?: number;
+  }): {
+    claimed: boolean;
+    reason:
+      | 'claimed_new'
+      | 'claimed_retry'
+      | 'already_sent'
+      | 'already_in_flight'
+      | 'stale_sending_marked_unknown'
+      | 'delivery_unknown_manual_check'
+      | 'terminal_failed'
+      | 'retry_backoff_active'
+      | 'max_attempts_reached';
+    record: TaskDeliveryRecord;
+  } {
+    this.ensureSchema();
+    const maxAttempts = input.maxAttempts ?? DEFAULT_MAX_DELIVERY_ATTEMPTS;
+    const leaseMs = input.sendingLeaseMs ?? DEFAULT_SENDING_LEASE_MS;
+    const nowMs = input.now.getTime();
+    const nowIso = input.now.toISOString();
+    const leaseUntilIso = new Date(nowMs + leaseMs).toISOString();
+
+    return this.runInTransaction(() => {
+      const existing = this.getTaskRecord(input.deliveryKey);
+
+      if (!existing) {
+        this.storage.sql.exec(
+          `INSERT INTO task_deliveries (
+            delivery_key, event_id, task_id, event_kind, channel, destination_key,
+            status, attempts, next_retry_at, telegram_message_id, sent_at,
+            last_error_code, sending_lease_until, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          input.deliveryKey,
+          input.event.eventId,
+          input.event.taskId,
+          input.event.eventKind,
+          input.channel,
+          input.destinationKey,
+          'sending',
+          1,
+          null,
+          null,
+          null,
+          null,
+          leaseUntilIso,
+          nowIso,
+          nowIso
+        );
+        return {
+          claimed: true,
+          reason: 'claimed_new',
+          record: this.getTaskRecord(input.deliveryKey)!,
+        };
+      }
+
+      if (existing.status === 'sent') {
+        return { claimed: false, reason: 'already_sent', record: existing };
+      }
+
+      if (existing.status === 'delivery_unknown') {
+        return {
+          claimed: false,
+          reason: 'delivery_unknown_manual_check',
+          record: existing,
+        };
+      }
+
+      if (existing.status === 'failed' || existing.status === 'expired') {
+        return { claimed: false, reason: 'terminal_failed', record: existing };
+      }
+
+      if (existing.status === 'sending') {
+        const leaseMsExisting = existing.sendingLeaseUntil
+          ? Date.parse(existing.sendingLeaseUntil)
+          : NaN;
+        if (Number.isFinite(leaseMsExisting) && nowMs < leaseMsExisting) {
+          return { claimed: false, reason: 'already_in_flight', record: existing };
+        }
+
+        // Crash mid-send -> move to delivery_unknown instead of blindly duplicating
+        this.storage.sql.exec(
+          `UPDATE task_deliveries
+           SET status = ?, sending_lease_until = NULL, last_error_code = ?, updated_at = ?
+           WHERE delivery_key = ? AND status = 'sending'`,
+          'delivery_unknown',
+          'STALE_SENDING_LEASE_RECOVERED',
+          nowIso,
+          input.deliveryKey
+        );
+        return {
+          claimed: false,
+          reason: 'stale_sending_marked_unknown',
+          record: this.getTaskRecord(input.deliveryKey)!,
+        };
+      }
+
+      if (existing.attempts >= maxAttempts) {
+        this.storage.sql.exec(
+          `UPDATE task_deliveries
+           SET status = ?, next_retry_at = NULL, sending_lease_until = NULL,
+               last_error_code = COALESCE(last_error_code, ?), updated_at = ?
+           WHERE delivery_key = ? AND status IN ('pending', 'retry_pending')`,
+          'failed',
+          'MAX_ATTEMPTS_EXHAUSTED',
+          nowIso,
+          input.deliveryKey
+        );
+        return {
+          claimed: false,
+          reason: 'max_attempts_reached',
+          record: this.getTaskRecord(input.deliveryKey)!,
+        };
+      }
+
+      if (existing.nextRetryAt) {
+        const nextRetryMs = Date.parse(existing.nextRetryAt);
+        if (Number.isFinite(nextRetryMs) && nowMs < nextRetryMs) {
+          return {
+            claimed: false,
+            reason: 'retry_backoff_active',
+            record: existing,
+          };
+        }
+      }
+
+      this.storage.sql.exec(
+        `UPDATE task_deliveries
+         SET status = ?, attempts = attempts + 1, next_retry_at = NULL,
+             sending_lease_until = ?, updated_at = ?
+         WHERE delivery_key = ? AND status IN ('pending', 'retry_pending') AND attempts = ?`,
+        'sending',
+        leaseUntilIso,
+        nowIso,
+        input.deliveryKey,
+        existing.attempts
+      );
+      const updated = this.getTaskRecord(input.deliveryKey)!;
+      if (updated.status !== 'sending' || updated.attempts !== existing.attempts + 1) {
+        return { claimed: false, reason: 'already_in_flight', record: updated };
+      }
+
+      return { claimed: true, reason: 'claimed_retry', record: updated };
+    });
+  }
+
+  recordTaskDeliveryOutcome(params: {
+    deliveryKey: string;
+    result: TelegramSendResult;
+    now: Date;
+    maxAttempts?: number;
+  }): TaskDeliveryRecord {
+    this.ensureSchema();
+    const maxAttempts = params.maxAttempts ?? DEFAULT_MAX_DELIVERY_ATTEMPTS;
+    const nowMs = params.now.getTime();
+    const nowIso = params.now.toISOString();
+
+    return this.runInTransaction(() => {
+      const current = this.getTaskRecord(params.deliveryKey);
+      if (!current) {
+        throw new Error(`Task delivery record not found for key: ${params.deliveryKey}`);
+      }
+
+      if (params.result.outcome === 'sent') {
+        this.storage.sql.exec(
+          `UPDATE task_deliveries
+           SET status = ?, telegram_message_id = ?, sent_at = ?,
+               next_retry_at = NULL, last_error_code = NULL,
+               sending_lease_until = NULL, updated_at = ?
+           WHERE delivery_key = ?`,
+          'sent',
+          params.result.telegramMessageId,
+          nowIso,
+          nowIso,
+          params.deliveryKey
+        );
+        return this.getTaskRecord(params.deliveryKey)!;
+      }
+
+      if (params.result.outcome === 'delivery_unknown') {
+        this.storage.sql.exec(
+          `UPDATE task_deliveries
+           SET status = ?, next_retry_at = NULL, sending_lease_until = NULL,
+               last_error_code = ?, updated_at = ?
+           WHERE delivery_key = ?`,
+          'delivery_unknown',
+          params.result.errorCode ?? 'DELIVERY_OUTCOME_UNKNOWN',
+          nowIso,
+          params.deliveryKey
+        );
+        return this.getTaskRecord(params.deliveryKey)!;
+      }
+
+      if (
+        params.result.outcome === 'permanent_error' ||
+        current.attempts >= maxAttempts
+      ) {
+        this.storage.sql.exec(
+          `UPDATE task_deliveries
+           SET status = ?, next_retry_at = NULL, sending_lease_until = NULL,
+               last_error_code = ?, updated_at = ?
+           WHERE delivery_key = ?`,
+          'failed',
+          params.result.errorCode ?? 'PERMANENT_ERROR',
+          nowIso,
+          params.deliveryKey
+        );
+        return this.getTaskRecord(params.deliveryKey)!;
+      }
+
+      const backoffIdx = Math.min(
+        Math.max(0, current.attempts - 1),
+        DEFAULT_BACKOFF_SECONDS.length - 1
+      );
+      const delaySec = Math.max(
+        DEFAULT_BACKOFF_SECONDS[backoffIdx],
+        params.result.retryAfterSeconds ?? 0
+      );
+      const nextRetryIso = new Date(nowMs + delaySec * 1000).toISOString();
+
+      this.storage.sql.exec(
+        `UPDATE task_deliveries
+         SET status = ?, next_retry_at = ?, sending_lease_until = NULL,
+             last_error_code = ?, updated_at = ?
+         WHERE delivery_key = ?`,
+        'retry_pending',
+        nextRetryIso,
+        params.result.errorCode ?? 'RETRYABLE_ERROR',
+        nowIso,
+        params.deliveryKey
+      );
+      return this.getTaskRecord(params.deliveryKey)!;
+    });
+  }
+
+  pruneOldTaskRecords(now: Date, retentionDays = 90): number {
+    this.ensureSchema();
+    const safeDays = Math.max(14, Math.floor(retentionDays));
+    const cutoffIso = new Date(now.getTime() - safeDays * 86_400_000).toISOString();
+    const cursor = this.storage.sql.exec(
+      `DELETE FROM task_deliveries WHERE created_at < ?`,
+      cutoffIso
+    );
+    return cursor.rowsWritten;
+  }
+}
+
+interface RawTaskDeliveryRow {
+  delivery_key: string;
+  event_id: string;
+  task_id: string;
+  event_kind: string;
+  channel: string;
+  destination_key: string;
+  status: string;
+  attempts: number;
+  next_retry_at: string | null;
+  telegram_message_id: number | null;
+  sent_at: string | null;
+  last_error_code: string | null;
+  sending_lease_until: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskDeliveryRecord {
+  deliveryKey: string;
+  eventId: string;
+  taskId: string;
+  eventKind: string;
+  channel: string;
+  destinationKey: string;
+  status: DeliveryStatus;
+  attempts: number;
+  nextRetryAt: string | null;
+  telegramMessageId: number | null;
+  sentAt: string | null;
+  lastErrorCode: string | null;
+  sendingLeaseUntil: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function taskRowToRecord(row: RawTaskDeliveryRow): TaskDeliveryRecord {
+  return {
+    deliveryKey: row.delivery_key,
+    eventId: row.event_id,
+    taskId: row.task_id,
+    eventKind: row.event_kind,
+    channel: row.channel,
+    destinationKey: row.destination_key,
+    status: row.status as DeliveryStatus,
+    attempts: row.attempts,
+    nextRetryAt: row.next_retry_at,
+    telegramMessageId: row.telegram_message_id,
+    sentAt: row.sent_at,
+    lastErrorCode: row.last_error_code,
+    sendingLeaseUntil: row.sending_lease_until,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export interface DispatchTaskOutcome {
+  ok: boolean;
+  action: 'sent' | 'skipped' | 'retry_scheduled' | 'failed' | 'delivery_unknown';
+  claimReason: string;
+  eventId: string;
+  deliveryStatus: DeliveryStatus;
+  attempts: number;
+  telegramMessageId: number | null;
+  errorCode: string | null;
+  nextRetryAt: string | null;
 }
 
 export interface CoordinatorDependencies {
@@ -1009,11 +1366,131 @@ export class LunarReminderCoordinator {
           this.env.TELEGRAM_CHAT_ID,
           this.env.TELEGRAM_THREAD_ID,
           this.env.ADMIN_HMAC_SECRET,
+          this.env.TASK_NOTIFY_HMAC_SECRET,
         ],
       });
       return Response.json(report, { status: 200 });
     }
 
+    if (request.method === 'POST' && url.pathname === '/internal/dispatch-task') {
+      const body = (await request.json()) as {
+        event?: TaskNotificationEventPayload;
+        nowIso?: string;
+      };
+      if (!body.event || !body.event.eventId) {
+        return Response.json(
+          { ok: false, errorCode: 'INVALID_TASK_DISPATCH_PAYLOAD' },
+          { status: 400 }
+        );
+      }
+      const nowOverride = body.nowIso ? new Date(body.nowIso) : undefined;
+      const outcome = await this.dispatchTaskEvent(body.event, nowOverride);
+      return Response.json(outcome, { status: 200 });
+    }
+
     return Response.json({ ok: false, errorCode: 'NOT_FOUND' }, { status: 404 });
+  }
+
+  async dispatchTaskEvent(
+    event: TaskNotificationEventPayload,
+    nowOverride?: Date
+  ): Promise<DispatchTaskOutcome> {
+    const config = parseWorkerConfig(this.env);
+    const getActualNow = () =>
+      nowOverride ?? (this.deps.nowProvider ? this.deps.nowProvider() : new Date());
+    const now = getActualNow();
+    const botToken = (this.env.TELEGRAM_BOT_TOKEN ?? '').trim();
+    const chatId = (this.env.TELEGRAM_CHAT_ID ?? '').trim();
+    const threadId = (this.env.TELEGRAM_THREAD_ID ?? '').trim() || undefined;
+
+    const destinationKey = await computeDestinationKey(
+      'telegram',
+      chatId || 'unconfigured',
+      threadId
+    );
+    const deliveryKey = buildDeliveryKey(event.eventId, 'telegram', destinationKey);
+
+    this.repo.pruneOldTaskRecords(now, 90);
+
+    const claim = this.repo.claimTaskEventForDelivery({
+      deliveryKey,
+      event,
+      channel: 'telegram',
+      destinationKey,
+      now,
+      maxAttempts: this.deps.maxAttempts ?? DEFAULT_MAX_DELIVERY_ATTEMPTS,
+      sendingLeaseMs: this.deps.sendingLeaseMs ?? DEFAULT_SENDING_LEASE_MS,
+    });
+
+    if (!claim.claimed) {
+      const action: DispatchTaskOutcome['action'] =
+        claim.record.status === 'delivery_unknown'
+          ? 'delivery_unknown'
+          : claim.record.status === 'failed'
+            ? 'failed'
+            : 'skipped';
+      return {
+        ok: claim.record.status === 'sent',
+        action,
+        claimReason: claim.reason,
+        eventId: event.eventId,
+        deliveryStatus: claim.record.status,
+        attempts: claim.record.attempts,
+        telegramMessageId: claim.record.telegramMessageId,
+        errorCode: sanitizeOperationalErrorCode(claim.record.lastErrorCode, [
+          botToken,
+          chatId,
+          this.env.ADMIN_HMAC_SECRET,
+          this.env.TASK_NOTIFY_HMAC_SECRET,
+        ]),
+        nextRetryAt: claim.record.nextRetryAt,
+      };
+    }
+
+    const formatted = formatTaskNotificationMessage(event, config.appUrl);
+    const sendResult = await sendTelegramReminder({
+      botToken,
+      chatId,
+      threadId,
+      text: formatted.text,
+      buttonText: formatted.buttonText,
+      buttonUrl: formatted.buttonUrl,
+      timeoutMs: this.deps.telegramTimeoutMs,
+      fetchImpl: this.deps.fetchImpl,
+    });
+
+    const finishedAt = getActualNow();
+    const finalRecord = this.repo.recordTaskDeliveryOutcome({
+      deliveryKey,
+      result: sendResult,
+      now: finishedAt,
+      maxAttempts: this.deps.maxAttempts ?? DEFAULT_MAX_DELIVERY_ATTEMPTS,
+    });
+
+    const finalAction: DispatchTaskOutcome['action'] =
+      finalRecord.status === 'sent'
+        ? 'sent'
+        : finalRecord.status === 'retry_pending'
+          ? 'retry_scheduled'
+          : finalRecord.status === 'delivery_unknown'
+            ? 'delivery_unknown'
+            : 'failed';
+
+    return {
+      ok: finalRecord.status === 'sent',
+      action: finalAction,
+      claimReason: claim.reason,
+      eventId: event.eventId,
+      deliveryStatus: finalRecord.status,
+      attempts: finalRecord.attempts,
+      telegramMessageId: finalRecord.telegramMessageId,
+      errorCode: sanitizeOperationalErrorCode(finalRecord.lastErrorCode, [
+        botToken,
+        chatId,
+        this.env.ADMIN_HMAC_SECRET,
+        this.env.TASK_NOTIFY_HMAC_SECRET,
+      ]),
+      nextRetryAt: finalRecord.nextRetryAt,
+    };
   }
 }

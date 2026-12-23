@@ -63,12 +63,14 @@ export interface WorkerEnv {
   LUNAR_REMINDER_RETENTION_DAYS?: string;
   TBHGN_APP_URL?: string;
   ADMIN_TEST_SEND_ENABLED?: string;
+  TASK_NOTIFICATIONS_ENABLED?: string;
 
   // Cloudflare Secrets (NEVER stored in wrangler.toml, frontend, Git, or logs)
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
   TELEGRAM_THREAD_ID?: string;
   ADMIN_HMAC_SECRET?: string;
+  TASK_NOTIFY_HMAC_SECRET?: string;
 }
 
 export interface WorkerConfig {
@@ -83,6 +85,7 @@ export interface WorkerConfig {
   retentionDays: number;
   appUrl: string;
   adminTestSendEnabled: boolean;
+  taskNotificationsEnabled: boolean;
   reminderDays: readonly number[];
 }
 
@@ -159,6 +162,7 @@ export function parseWorkerConfig(env: Partial<WorkerEnv>): WorkerConfig {
     retentionDays: parseIntInRange(env.LUNAR_REMINDER_RETENTION_DAYS, 35, 3650, 400),
     appUrl: sanitizeHttpsAppUrl(env.TBHGN_APP_URL),
     adminTestSendEnabled: parseBool(env.ADMIN_TEST_SEND_ENABLED, false),
+    taskNotificationsEnabled: parseBool(env.TASK_NOTIFICATIONS_ENABLED, false),
     reminderDays: [14, 28] as const,
   };
 }

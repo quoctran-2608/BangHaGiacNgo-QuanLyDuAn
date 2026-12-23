@@ -6,7 +6,8 @@
 #   wrangler secret put TELEGRAM_BOT_TOKEN
 #   wrangler secret put TELEGRAM_CHAT_ID
 #   wrangler secret put TELEGRAM_THREAD_ID   # optional (Forum Topic ID)
-#   wrangler secret put ADMIN_HMAC_SECRET    # optional (for HMAC-protected admin endpoints)
+#   wrangler secret put ADMIN_HMAC_SECRET        # optional (for HMAC-protected admin endpoints)
+#   wrangler secret put TASK_NOTIFY_HMAC_SECRET  # optional (separate server-to-server HMAC secret for task notifications)
 
 name = "tbhgn-notifier-worker"
 main = "src/index.ts"
@@ -46,3 +47,6 @@ TBHGN_APP_URL = "https://duan.banghadengiacngo.io.vn"
 
 # Admin HMAC test-send endpoint stays disabled by default even when ADMIN_HMAC_SECRET is set
 ADMIN_TEST_SEND_ENABLED = "false"
+
+# Task notifications stay disabled by default (completely independent from LUNAR_REMINDER_ENABLED)
+TASK_NOTIFICATIONS_ENABLED = "false"

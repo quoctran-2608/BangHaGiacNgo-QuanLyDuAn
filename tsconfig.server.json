@@ -15,6 +15,7 @@
     "server.ts",
     "server/**/*.ts",
     "shared/lunarCalendar.ts",
+    "shared/taskActivityEvents.ts",
     "src/utils/taskHelpers.ts",
     "src/types/project.ts"
   ],

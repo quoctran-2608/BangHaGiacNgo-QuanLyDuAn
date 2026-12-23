@@ -5,7 +5,15 @@ import dotenv from 'dotenv';
 import { verifyFirebaseIdToken as verifyFirebaseIdTokenShared } from './server/mcp/auth.js';
 import { loadMcpConfig } from './server/mcp/config.js';
 import { mountMcpServer } from './server/mcp/router.js';
+import { createFirestoreReadBridge } from './server/mcp/firestoreBridge.js';
 import { mountLunarStatusProxy } from './server/lunarStatusProxy.js';
+import { TaskNotifierStateStore } from './server/taskNotifications/stateStore.js';
+import { createTaskNotificationFirestoreReader } from './server/taskNotifications/firestoreReader.js';
+import {
+  parseTaskNotifierEnvConfig,
+  TaskNotificationProcessor,
+} from './server/taskNotifications/processor.js';
+import { mountTaskNotificationRoutes } from './server/taskNotifications/router.js';
 
 dotenv.config();
 
@@ -184,6 +192,51 @@ async function createServer() {
     verifyFirebaseIdToken,
   });
 
+  // Simple Internal Telegram Task Notifications (Phase 3B — disabled by default via TASK_NOTIFIER_ENABLED=false)
+  const taskNotifierEnv = parseTaskNotifierEnvConfig();
+  const taskNotifierBridgeModeRaw = (
+    process.env.TASK_NOTIFIER_FIRESTORE_BRIDGE_MODE ??
+    process.env.MCP_FIRESTORE_BRIDGE_MODE ??
+    'disabled'
+  )
+    .trim()
+    .toLowerCase();
+  const taskNotifierBridgeMode =
+    taskNotifierBridgeModeRaw === 'service_account_file' ||
+    taskNotifierBridgeModeRaw === 'metadata'
+      ? taskNotifierBridgeModeRaw
+      : 'disabled';
+  const taskNotifierCredentialsFile =
+    (process.env.TASK_NOTIFIER_FIRESTORE_CREDENTIALS_FILE ?? '').trim() ||
+    (process.env.MCP_FIRESTORE_CREDENTIALS_FILE ?? '').trim() ||
+    undefined;
+
+  const taskNotifierBridge = createFirestoreReadBridge({
+    mode: taskNotifierBridgeMode,
+    credentialsFile: taskNotifierCredentialsFile,
+  });
+  const taskNotifierStore = new TaskNotifierStateStore();
+  const taskNotifierReader = createTaskNotificationFirestoreReader({
+    projectId: firebaseConfig.projectId,
+    databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+    bridge: taskNotifierBridge,
+  });
+  const taskNotifierProcessor = new TaskNotificationProcessor({
+    stateStore: taskNotifierStore,
+    reader: taskNotifierReader,
+    serverEnvEnabled: taskNotifierEnv.serverEnvEnabled,
+    workerUrl: taskNotifierEnv.workerUrl,
+    hmacSecret: taskNotifierEnv.hmacSecret,
+    pollIntervalMs: taskNotifierEnv.pollIntervalMs,
+  });
+
+  mountTaskNotificationRoutes(app, {
+    processor: taskNotifierProcessor,
+    projectId: firebaseConfig.projectId,
+    databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+    verifyFirebaseIdToken,
+  });
+
   // Ensure unmatched /api/* endpoints return JSON 404 instead of falling through to SPA HTML
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint không tồn tại.' });
@@ -269,11 +322,19 @@ async function createServer() {
   const port = Number(process.env.PORT || 3000);
   // AI Studio Preview runs dev server on 0.0.0.0; VPS production binds to HOST (e.g. 127.0.0.1 behind Nginx)
   const host = isProd ? process.env.HOST || '0.0.0.0' : '0.0.0.0';
-  app.listen(port, host, () => {
+  const server = app.listen(port, host, () => {
     console.log(
       `TBHGN server running on http://${host}:${port} (env=${process.env.NODE_ENV || 'development'})`
     );
+    taskNotifierProcessor.start();
   });
+
+  const handleShutdown = () => {
+    taskNotifierProcessor.stop();
+    server.close();
+  };
+  process.once('SIGTERM', handleShutdown);
+  process.once('SIGINT', handleShutdown);
 }
 
 createServer().catch((err) => {

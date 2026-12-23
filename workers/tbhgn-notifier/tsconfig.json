@@ -11,7 +11,8 @@
   },
   "include": [
     "src/**/*.ts",
-    "../../shared/lunarCalendar.ts"
+    "../../shared/lunarCalendar.ts",
+    "../../shared/taskActivityEvents.ts"
   ],
   "exclude": [
     "tests/**/*.ts",

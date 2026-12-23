@@ -75,7 +75,10 @@ import {
   OfficialImportSummary,
 } from './utils/officialImport';
 import { exportTasksToCSV } from './utils/taskHelpers';
-import { resolveInitialRouteFromSearch } from './utils/deepLink';
+import {
+  resolveInitialRouteFromSearch,
+  resolveInitialTaskIdFromSearch,
+} from './utils/deepLink';
 import { TbhgnLogo } from './components/TbhgnLogo';
 import { AuthGate } from './components/AuthGate';
 import { OverviewView } from './components/OverviewView';
@@ -198,6 +201,11 @@ export default function App() {
   );
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const pendingDeepLinkTaskIdRef = useRef<string | null>(
+    resolveInitialTaskIdFromSearch(
+      typeof window !== 'undefined' ? window.location.search : ''
+    )
+  );
   const [newTaskParentId, setNewTaskParentId] = useState<
     string | null | undefined
   >(undefined);
@@ -547,6 +555,17 @@ export default function App() {
     if (!selectedTaskId) return null;
     return tasks.find((t) => t.id === selectedTaskId) ?? null;
   }, [tasks, selectedTaskId]);
+
+  useEffect(() => {
+    if (!currentUser || !currentUser.isActive) return;
+    const pendingTaskId = pendingDeepLinkTaskIdRef.current;
+    if (!pendingTaskId || tasks.length === 0) return;
+    const matched = tasks.find((t) => t.id === pendingTaskId);
+    if (matched) {
+      setSelectedTaskId(matched.id);
+      pendingDeepLinkTaskIdRef.current = null;
+    }
+  }, [currentUser, tasks]);
 
   const handleSaveTask = async (
     taskId: string,
@@ -1503,6 +1522,7 @@ export default function App() {
               onExportJSON={handleExportJSON}
               onNavigateToCategories={() => setRoute('categories')}
               onNavigateToMembers={() => setRoute('members')}
+              onNotify={showToast}
               importPanel={importPanel}
             />
           )}

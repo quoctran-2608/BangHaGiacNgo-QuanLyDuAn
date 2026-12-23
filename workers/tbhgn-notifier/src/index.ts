@@ -40,14 +40,17 @@ import {
   LunarReminderCoordinator,
   type DeliveryStatus,
   type DispatchLunarOutcome,
+  type DispatchTaskOutcome,
   type OperationalStatusReport,
 } from './deliveryStore.js';
 import { sendTelegramReminder } from './adapters/telegram.js';
 import { verifyAdminHmacRequest } from './security.js';
+import { validateTaskNotificationPayload } from './taskFormatter.js';
 
 export { LunarReminderCoordinator };
 
 const DO_SINGLETON_NAME = 'tbhgn-lunar-primary';
+const TASK_DO_SINGLETON_NAME = 'tbhgn-task-events';
 const EVENT_ID_PATTERN = /^evt_lunar_\d{4}_\d{2}_[LN]_\d{2}$/;
 
 export interface WorkerRuntimeDeps {
@@ -86,9 +89,10 @@ async function consumeNonceInDo(
   env: WorkerEnv,
   nonce: string,
   nowMs: number,
-  expiresAtMs: number
+  expiresAtMs: number,
+  doInstanceName = DO_SINGLETON_NAME
 ): Promise<boolean> {
-  const id = env.LUNAR_REMINDER_DO.idFromName(DO_SINGLETON_NAME);
+  const id = env.LUNAR_REMINDER_DO.idFromName(doInstanceName);
   const stub = env.LUNAR_REMINDER_DO.get(id);
   const res = await stub.fetch('https://do.internal/internal/consume-nonce', {
     method: 'POST',
@@ -424,6 +428,87 @@ export function createWorkerHandler(deps: WorkerRuntimeDeps = {}) {
           },
           result.outcome === 'sent' ? 200 : 502
         );
+      }
+
+      // 4. Protected Server-to-Server Task Notification Endpoint (Phase 3B)
+      // Isolated on separate DO instance (`tbhgn-task-events`), separate HMAC secret
+      // (`TASK_NOTIFY_HMAC_SECRET`), and independent kill-switch (`TASK_NOTIFICATIONS_ENABLED=false`).
+      if (url.pathname === '/internal/task-notify') {
+        if (request.method !== 'POST') {
+          return jsonResponse({ ok: false, errorCode: 'METHOD_NOT_ALLOWED' }, 405);
+        }
+
+        const rawBody = await request.text();
+        if (rawBody.length > 8192) {
+          return jsonResponse({ ok: false, errorCode: 'PAYLOAD_TOO_LARGE' }, 413);
+        }
+
+        const nowMs = getNow().getTime();
+        const auth = await verifyAdminHmacRequest({
+          secret: env.TASK_NOTIFY_HMAC_SECRET,
+          method: request.method,
+          pathname: url.pathname,
+          bodyText: rawBody,
+          headers: request.headers,
+          nowMs,
+          consumeNonce: (nonce, expiresAtMs) =>
+            consumeNonceInDo(env, nonce, nowMs, expiresAtMs, TASK_DO_SINGLETON_NAME),
+        });
+
+        if (!auth.ok) {
+          const code =
+            auth.errorCode === 'ADMIN_HMAC_NOT_CONFIGURED'
+              ? 'TASK_NOTIFY_HMAC_NOT_CONFIGURED'
+              : (auth.errorCode ?? 'UNAUTHORIZED');
+          return jsonResponse({ ok: false, errorCode: code }, auth.status);
+        }
+
+        if (!config.taskNotificationsEnabled) {
+          return jsonResponse(
+            {
+              ok: false,
+              errorCode: 'TASK_NOTIFICATIONS_DISABLED',
+              retryable: false,
+            },
+            503
+          );
+        }
+
+        let parsedBody: unknown;
+        try {
+          parsedBody = JSON.parse(rawBody);
+        } catch {
+          return jsonResponse({ ok: false, errorCode: 'INVALID_JSON' }, 400);
+        }
+
+        const validation = validateTaskNotificationPayload(parsedBody);
+        if (!validation.ok) {
+          return jsonResponse({ ok: false, errorCode: validation.errorCode }, 400);
+        }
+
+        const taskDoId = env.LUNAR_REMINDER_DO.idFromName(TASK_DO_SINGLETON_NAME);
+        const taskStub = env.LUNAR_REMINDER_DO.get(taskDoId);
+        const doRes = await taskStub.fetch('https://do.internal/internal/dispatch-task', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            event: validation.payload,
+            ...(deps.nowProvider ? { nowIso: getNow().toISOString() } : {}),
+          }),
+        });
+
+        if (!doRes.ok) {
+          return jsonResponse({ ok: false, errorCode: 'TASK_DISPATCH_FAILED' }, 502);
+        }
+
+        const outcome = (await doRes.json()) as DispatchTaskOutcome;
+        const httpStatus =
+          outcome.action === 'sent' || outcome.action === 'skipped'
+            ? 200
+            : outcome.action === 'retry_scheduled'
+              ? 429
+              : 502;
+        return jsonResponse(outcome, httpStatus);
       }
 
       return jsonResponse({ ok: false, errorCode: 'NOT_FOUND' }, 404);
