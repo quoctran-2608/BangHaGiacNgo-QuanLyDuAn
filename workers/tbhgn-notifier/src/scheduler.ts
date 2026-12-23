@@ -192,11 +192,25 @@ export function evaluateLunarReminderSchedule(
 }
 
 /**
+ * Builds the validated Calendar deep link (`/?view=calendar`) from the sanitized App root URL.
+ */
+export function buildCalendarDeepLinkUrl(appUrl: string): string {
+  try {
+    const parsed = new URL(appUrl);
+    parsed.pathname = '/';
+    parsed.searchParams.set('view', 'calendar');
+    return parsed.toString();
+  } catch {
+    return 'https://duan.banghadengiacngo.io.vn/?view=calendar';
+  }
+}
+
+/**
  * Formats the default Vietnamese lunar reminder Telegram message and button.
  *
- * Note on App URL: TBHGN Phase 1 manages the Calendar view via in-app React state
- * (`AppRoute`) without a dedicated URL pathname/query deep link. The inline button
- * therefore points to the validated root App URL (`config.appUrl`).
+ * Points the inline button to the validated TBHGN Calendar deep link (`/?view=calendar`).
+ * TBHGN preserves the requested `calendar` route through Firebase AuthGate without
+ * bypassing authentication or expanding RBAC access.
  */
 export function formatLunarReminderMessage(
   event: Pick<
@@ -231,7 +245,7 @@ export function formatLunarReminderMessage(
   return {
     text,
     buttonText: '📅 XEM LỊCH ÂM – DƯƠNG',
-    buttonUrl: appUrl,
+    buttonUrl: buildCalendarDeepLinkUrl(appUrl),
   };
 }
 

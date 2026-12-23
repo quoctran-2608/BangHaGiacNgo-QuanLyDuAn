@@ -8,36 +8,43 @@ Cloudflare Worker độc lập cho tính năng **tự động nhắc sáng ngày
 
 ## Cấu trúc mã nguồn
 
-- `wrangler.toml` — Cấu hình Worker, Cron Trigger `*/5 * * * *`, SQLite-backed Durable Object (`LunarReminderCoordinator`), biến mặc định không nhạy cảm (`LUNAR_REMINDER_ENABLED="false"`).
+- `wrangler.toml` — Cấu hình Worker, Cron Trigger `*/5 * * * *`, SQLite-backed Durable Object (`LunarReminderCoordinator`, migration `v1` với `new_sqlite_classes`), biến mặc định không nhạy cảm (`LUNAR_REMINDER_ENABLED="false"`, `ADMIN_TEST_SEND_ENABLED="false"`).
+- `package.json` & `package-lock.json` — Bộ dependencies & lockfile riêng của Worker (`wrangler`, `typescript`, `@cloudflare/workers-types`), tách biệt hoàn toàn với `package.json`/`package-lock.json` gốc của App TBHGN.
 - `src/cfTypes.ts` — Kiểu runtime Cloudflare Workers và bộ phân tích cấu hình an toàn.
-- `src/scheduler.ts` — Đánh giá lịch nhắc theo giờ Việt Nam (`Asia/Ho_Chi_Minh`, UTC+7), cửa sổ sáng `06:00–12:00`, định dạng thông báo & bản xem trước dry-run.
-- `src/deliveryStore.ts` — SQLite-backed Durable Object (`LunarReminderCoordinator`) quản lý 7 trạng thái giao nhận (`pending`, `sending`, `sent`, `retry_pending`, `delivery_unknown`, `failed`, `expired`), atomic claim, khôi phục sự cố, retry giới hạn, chính sách lưu trữ 400 ngày và lưu nonce chống replay.
-- `src/adapters/telegram.ts` — Adapter chỉ gọi `sendMessage`, timeout, phân loại lỗi 429/401/403/5xx/`delivery_unknown` và tự động ẩn bí mật token.
+- `src/scheduler.ts` — Đánh giá lịch nhắc theo **thời gian thực thi thực tế** (`Asia/Ho_Chi_Minh`, UTC+7), cửa sổ sáng **`06:00:00–12:00:59`** (từ `12:01:00` trở đi là hết cửa sổ), định dạng thông báo & nút deep link `/?view=calendar`, và bản xem trước dry-run.
+- `src/deliveryStore.ts` — SQLite-backed Durable Object (`LunarReminderCoordinator`) dùng chính thức `storage.transactionSync(...)` (không dùng `BEGIN`/`COMMIT` thô, không gọi `fetch` trong transaction), quản lý 7 trạng thái (`pending`, `sending`, `sent`, `retry_pending`, `delivery_unknown`, `failed`, `expired`), atomic claim, kiểm tra lại thời gian thực ngay trước khi gọi Telegram, khôi phục lease treo (`STALE_SENDING_LEASE_RECOVERED`), retry giới hạn cho `429`, lưu trữ 400 ngày, chống replay nonce và truy vấn trạng thái chỉ đọc `getOperationalStatus`.
+- `src/adapters/telegram.ts` — Adapter chỉ gọi `sendMessage`, timeout, phân loại bảo thủ (`200 ok=true` → `sent`, `429` → `retryable_error`, `4xx`/`200 ok=false` → `permanent_error`, **HTTP `5xx`/timeout/network drop/JSON lỗi → `delivery_unknown`**, không tự retry mù quáng), và bộ lọc ẩn token/chatId/secret.
 - `src/security.ts` — Xác thực chữ ký HMAC-SHA256 (Web Crypto), kiểm tra trượt thời gian ±300s, và hàm băm định danh đích gửi (không lưu `TELEGRAM_CHAT_ID` thô trong SQLite).
-- `src/index.ts` — Entrypoint Worker (`GET /health`, `GET /preview`, `POST /admin/dry-run`, `POST /admin/test-send`, `scheduled`).
-- `tests/` — Bộ kiểm thử tự động Scheduler, Durable Object SQLite thật (`node:sqlite`), Telegram mock HTTP và Bảo mật HMAC.
+- `src/index.ts` — Entrypoint Worker:
+  - Public read-only (tối giản, không lộ secret/chatId/DO rows): `GET /health`, `GET /preview`.
+  - Admin HMAC-SHA256 + timestamp + nonce replay protection: `POST /admin/dry-run`, `POST /admin/status`, `POST /admin/test-send`.
+  - Scheduled Cron handler: `controller.scheduledTime` chỉ dùng làm metadata; thời gian thực tế quyết định ngày Việt Nam, cửa sổ gửi, retry và expiration.
+- `tests/worker.test.ts` — Bộ kiểm thử tự động Scheduler, Actual-Time Safety, Durable Object SQLite thật (`node:sqlite`), Telegram mock HTTP, Bảo mật HMAC và `/admin/status`.
+- `tests/workerd.runtime.test.mjs` — Bộ kiểm thử Cloudflare Native Runtime (`workerd` + Miniflare v5 + `wrangler dev --test-scheduled`), chạy trên máy phát triển có hỗ trợ `workerd` (Linux/macOS không bị gVisor chặn `SIGILL`).
 
-## Giới hạn cần biết (Phase 2)
+## Nguyên tắc vận hành & Giới hạn (Phase 2)
 
-1. **Liên kết nút `📅 XEM LỊCH ÂM – DƯƠNG`:** Ứng dụng TBHGN Phase 1 điều hướng Lịch bằng React state (`AppRoute`) và chưa có URL deep link riêng. Do đó nút trỏ về URL gốc hợp lệ `TBHGN_APP_URL` (`https://duan.banghadengiacngo.io.vn`).
-2. **Đảm bảo gửi tin:** Durable Object chống gửi trùng đồng thời bằng atomic claim trên SQLite. Nếu Telegram đã nhận tin nhưng mạng rớt/timeout hoặc Worker dừng trước khi ghi `sent`, bản ghi chuyển sang `delivery_unknown` để kiểm tra thủ công (không cam kết exactly-once tuyệt đối, không retry mù quáng gây spam).
-3. **Cloudflare Cron:** Chạy mỗi 5 phút (`*/5 * * * *`) theo UTC và đánh giá theo `Asia/Ho_Chi_Minh`. Không cam kết đúng chính xác từng giây; cho phép gửi bù trong cửa sổ buổi sáng (`06:00–12:00` giờ VN) cùng ngày và không gửi bù sang ngày khác.
+1. **Liên kết nút `📅 XEM LỊCH ÂM – DƯƠNG`:** Trỏ trực tiếp tới `https://duan.banghadengiacngo.io.vn/?view=calendar`. App TBHGN chỉ chấp nhận giá trị allowlist `?view=calendar`, bảo toàn route qua quá trình đăng nhập Google và tuyệt đối không bypass `AuthGate` hay mở rộng RBAC.
+2. **Ranh giới cửa sổ gửi (Asia/Ho_Chi_Minh):** Cửa sổ mặc định từ `06:00:00` đến hết phút `12:00` (`12:00:59+07:00`). Từ `12:01:00+07:00` trở đi: mọi Cron trễ đều bị chặn (`after_send_window`), retry quá hạn chuyển sang `expired`, và không bao giờ gửi bù ngày cũ.
+3. **Chính sách `delivery_unknown`:** Khi gặp timeout, rớt mạng, HTTP 5xx, phản hồi 200 lỗi JSON hoặc Worker dừng giữa trạng thái `sending`, hệ thống đánh dấu `delivery_unknown` và **không tự gửi lại** để tránh gửi trùng vào nhóm. Quản trị viên kiểm tra bằng `POST /admin/status` có chữ ký HMAC.
+4. **Cloudflare Cron:** Chạy mỗi 5 phút (`*/5 * * * *`) theo UTC và đánh giá theo `Asia/Ho_Chi_Minh`. Không cam kết đúng chính xác từng giây.
 
 ## Lệnh kiểm thử trên máy phát triển
 
 ```bash
-# 1. Từ thư mục gốc repo: chạy toàn bộ unit/integration tests (Node 22+ với node:sqlite)
-npx tsx --test workers/tbhgn-notifier/tests/worker.test.ts
+# 1. Từ thư mục gốc repo: kiểm thử unit/integration (Node 22+ với node:sqlite)
+TZ=UTC npx tsx --test workers/tbhgn-notifier/tests/worker.test.ts
+TZ=Asia/Ho_Chi_Minh npx tsx --test workers/tbhgn-notifier/tests/worker.test.ts
 
-# 2. Kiểm tra bundle Worker (chỉ gồm Worker + shared/lunarCalendar.ts)
-npx esbuild workers/tbhgn-notifier/src/index.ts --bundle --format=esm --platform=neutral --target=es2022 --outfile=/tmp/tbhgn-notifier.mjs
-
-# 3. Kiểm thử runtime Cloudflare Workers cục bộ (trên máy đã cài Wrangler)
+# 2. Kiểm thử cài đặt, typecheck, dry-run bundle và Cloudflare native runtime (workerd)
 cd workers/tbhgn-notifier
-npm install
+npm ci
 npm run typecheck
 npm run deploy:dry-run
-npm run dev -- --test-scheduled
+npm run test:runtime
+
+# 3. Chạy thử local server có hỗ trợ /__scheduled
+npx wrangler dev --test-scheduled
 ```
 
-Xem hướng dẫn cài đặt đầy đủ, staging Telegram, kích hoạt production và rollback tại `docs/NOTIFICATION_LUNAR_V1_SETUP.md`.
+Xem quy trình 13 bước triển khai Cloudflare, staging Telegram, kiểm tra trạng thái HMAC, kích hoạt production, tạm dừng và rollback tại `docs/NOTIFICATION_LUNAR_V1_SETUP.md`.

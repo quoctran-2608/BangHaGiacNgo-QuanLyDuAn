@@ -75,6 +75,7 @@ import {
   OfficialImportSummary,
 } from './utils/officialImport';
 import { exportTasksToCSV } from './utils/taskHelpers';
+import { resolveInitialRouteFromSearch } from './utils/deepLink';
 import { TbhgnLogo } from './components/TbhgnLogo';
 import { AuthGate } from './components/AuthGate';
 import { OverviewView } from './components/OverviewView';
@@ -190,7 +191,11 @@ export default function App() {
     allowOpenGoogleLogin: false,
   });
 
-  const [route, setRoute] = useState<AppRoute>('overview');
+  const [route, setRoute] = useState<AppRoute>(() =>
+    resolveInitialRouteFromSearch(
+      typeof window !== 'undefined' ? window.location.search : ''
+    )
+  );
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [newTaskParentId, setNewTaskParentId] = useState<

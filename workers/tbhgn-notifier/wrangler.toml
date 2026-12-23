@@ -40,7 +40,7 @@ LUNAR_REMINDER_WINDOW_END_MINUTE = "0"
 LUNAR_REMINDER_INCLUDE_LEAP_MONTHS = "true"
 LUNAR_REMINDER_RETENTION_DAYS = "400"
 
-# Valid root URL of TBHGN App (Calendar route has no direct URL deep link in Phase 1/2)
+# Valid root URL of TBHGN App (Telegram inline button resolves to /?view=calendar deep link)
 TBHGN_APP_URL = "https://duan.banghadengiacngo.io.vn"
 
 # Admin HMAC test-send endpoint stays disabled by default even when ADMIN_HMAC_SECRET is set

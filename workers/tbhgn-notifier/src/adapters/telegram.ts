@@ -7,9 +7,11 @@
  *
  * Security & Reliability:
  * - Never includes `botToken` or raw Telegram API URL in errors, logs, or return values.
- * - Distinguishes `sent`, `retryable_error` (429 / 5xx), `permanent_error` (400 / 401 / 403),
- *   and `delivery_unknown` (timeout, network drop, truncated/invalid 200 response) so ambiguous
- *   outcomes are never blindly retried into duplicate messages.
+ * - Distinguishes `sent`, `retryable_error` (429 rate-limit rejection only),
+ *   `permanent_error` (400 / 401 / 403 / 404 / 200 ok=false), and
+ *   `delivery_unknown` (timeout, network drop, HTTP 5xx ambiguous server responses,
+ *   truncated/invalid 200 response) so ambiguous outcomes are never blindly retried
+ *   into duplicate messages.
  */
 
 export type TelegramSendOutcome =
@@ -50,6 +52,31 @@ export function redactTelegramSecrets(input: string, botToken?: string): string 
     out = out.split(botToken).join('[REDACTED]');
   }
   return out;
+}
+
+/**
+ * Ensures any persisted or returned operational error code is strictly a safe symbolic
+ * code with zero tokens, chat IDs, URLs, or free-form secret fragments.
+ */
+export function sanitizeOperationalErrorCode(
+  code: string | null | undefined,
+  secrets: Array<string | undefined> = []
+): string | null {
+  if (!code) return null;
+  let cleaned = redactTelegramSecrets(code);
+  for (const s of secrets) {
+    if (s && s.trim().length >= 4) {
+      cleaned = cleaned.split(s.trim()).join('[REDACTED]');
+    }
+  }
+  const normalized = cleaned
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 64);
+  return normalized || 'REDACTED_ERROR';
 }
 
 function parseRetryAfter(
@@ -248,14 +275,16 @@ export async function sendTelegramReminder(
     };
   }
 
-  // Case 4: HTTP 5xx server errors -> retryable with backoff
+  // Case 4: HTTP 5xx server errors on non-idempotent POST /sendMessage -> delivery_unknown
+  // Because an upstream proxy or Telegram backend may have committed the message before
+  // returning 500/502/503/504, treat 5xx conservatively as unknown delivery (never auto-retry).
   if (httpStatus >= 500) {
     return {
-      outcome: 'retryable_error',
+      outcome: 'delivery_unknown',
       httpStatus,
       telegramMessageId: null,
-      errorCode: `TELEGRAM_HTTP_${httpStatus}`,
-      retryAfterSeconds: parseRetryAfter(undefined, retryAfterHeader),
+      errorCode: `TELEGRAM_HTTP_${httpStatus}_UNKNOWN`,
+      retryAfterSeconds: null,
     };
   }
 

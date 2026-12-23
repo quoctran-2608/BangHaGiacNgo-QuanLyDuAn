@@ -10,6 +10,9 @@
  *
  * Protected admin endpoints (HMAC-SHA256 + ±300s timestamp + DO SQLite nonce replay protection):
  * - POST /admin/dry-run   : Evaluate scheduler for a given timestamp without sending Telegram.
+ * - POST /admin/status    : Read-only operational visibility into delivery states (sent,
+ *                           retry_pending, delivery_unknown, failed, expired), attempts,
+ *                           updatedAt, and sanitized error codes — zero secrets/chatId/signatures.
  * - POST /admin/test-send : Disabled by default (`ADMIN_TEST_SEND_ENABLED=false`). When explicitly
  *                           enabled for staging verification, sends ONLY the standard lunar test
  *                           template to the configured `TELEGRAM_CHAT_ID` secret (rejects custom
@@ -33,8 +36,11 @@ import {
   formatLunarReminderMessage,
 } from './scheduler.js';
 import {
+  ALL_DELIVERY_STATUSES,
   LunarReminderCoordinator,
+  type DeliveryStatus,
   type DispatchLunarOutcome,
+  type OperationalStatusReport,
 } from './deliveryStore.js';
 import { sendTelegramReminder } from './adapters/telegram.js';
 import { verifyAdminHmacRequest } from './security.js';
@@ -42,11 +48,23 @@ import { verifyAdminHmacRequest } from './security.js';
 export { LunarReminderCoordinator };
 
 const DO_SINGLETON_NAME = 'tbhgn-lunar-primary';
+const EVENT_ID_PATTERN = /^evt_lunar_\d{4}_\d{2}_[LN]_\d{2}$/;
 
 export interface WorkerRuntimeDeps {
   nowProvider?: () => Date;
   fetchImpl?: typeof fetch;
   telegramTimeoutMs?: number;
+}
+
+export interface ScheduledTickResult {
+  dispatched: boolean;
+  scheduleReason: string;
+  cronScheduledAtUtc: string | null;
+  evaluatedAtUtc: string;
+  vietnamDateIso: string;
+  vietnamTime: string;
+  eventId: string | null;
+  outcome: DispatchLunarOutcome | null;
 }
 
 function pad2(n: number): string {
@@ -82,50 +100,66 @@ async function consumeNonceInDo(
   return parsed.fresh === true;
 }
 
-async function handleScheduledTick(
-  scheduledTimeMs: number,
-  env: WorkerEnv
-): Promise<{
-  dispatched: boolean;
-  scheduleReason: string;
-  eventId: string | null;
-  outcome: DispatchLunarOutcome | null;
-}> {
-  const config = parseWorkerConfig(env);
-  const now = new Date(scheduledTimeMs);
-  const evaluation = evaluateLunarReminderSchedule(now, config);
-
-  if (!evaluation.shouldDispatch || !evaluation.event) {
-    return {
-      dispatched: false,
-      scheduleReason: evaluation.reason,
-      eventId: null,
-      outcome: null,
-    };
-  }
-
-  const id = env.LUNAR_REMINDER_DO.idFromName(DO_SINGLETON_NAME);
-  const stub = env.LUNAR_REMINDER_DO.get(id);
-  const res = await stub.fetch('https://do.internal/internal/dispatch-lunar', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      event: evaluation.event,
-      nowIso: now.toISOString(),
-    }),
-  });
-
-  const outcome = (await res.json()) as DispatchLunarOutcome;
-  return {
-    dispatched: true,
-    scheduleReason: evaluation.reason,
-    eventId: evaluation.event.eventId,
-    outcome,
-  };
-}
-
 export function createWorkerHandler(deps: WorkerRuntimeDeps = {}) {
   const getNow = () => (deps.nowProvider ? deps.nowProvider() : new Date());
+
+  /**
+   * Executes one Cron tick using ACTUAL runtime clock (`actualNow`) for all
+   * Vietnam business date, send window, retry, and expiration decisions.
+   * `scheduledTimeMs` (`controller.scheduledTime`) is preserved strictly as metadata
+   * so delayed Cron invocations can never fire outside the valid same-day window
+   * or backfill a previous lunar day.
+   */
+  async function handleScheduledTick(
+    scheduledTimeMs: number,
+    env: WorkerEnv,
+    actualNowOverride?: Date
+  ): Promise<ScheduledTickResult> {
+    const config = parseWorkerConfig(env);
+    const actualNow = actualNowOverride ?? getNow();
+    const cronScheduledAtUtc = Number.isFinite(scheduledTimeMs)
+      ? new Date(scheduledTimeMs).toISOString()
+      : null;
+
+    const evaluation = evaluateLunarReminderSchedule(actualNow, config);
+
+    if (!evaluation.shouldDispatch || !evaluation.event) {
+      return {
+        dispatched: false,
+        scheduleReason: evaluation.reason,
+        cronScheduledAtUtc,
+        evaluatedAtUtc: evaluation.evaluatedAtUtc,
+        vietnamDateIso: evaluation.vietnamDateIso,
+        vietnamTime: evaluation.vietnamTime,
+        eventId: null,
+        outcome: null,
+      };
+    }
+
+    const id = env.LUNAR_REMINDER_DO.idFromName(DO_SINGLETON_NAME);
+    const stub = env.LUNAR_REMINDER_DO.get(id);
+    const useDeterministicClock = Boolean(actualNowOverride || deps.nowProvider);
+    const res = await stub.fetch('https://do.internal/internal/dispatch-lunar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        event: evaluation.event,
+        ...(useDeterministicClock ? { nowIso: actualNow.toISOString() } : {}),
+      }),
+    });
+
+    const outcome = (await res.json()) as DispatchLunarOutcome;
+    return {
+      dispatched: true,
+      scheduleReason: evaluation.reason,
+      cronScheduledAtUtc,
+      evaluatedAtUtc: evaluation.evaluatedAtUtc,
+      vietnamDateIso: evaluation.vietnamDateIso,
+      vietnamTime: evaluation.vietnamTime,
+      eventId: evaluation.event.eventId,
+      outcome,
+    };
+  }
 
   return {
     async fetch(
@@ -197,7 +231,11 @@ export function createWorkerHandler(deps: WorkerRuntimeDeps = {}) {
       }
 
       // 3. Protected Admin Endpoints (HMAC-SHA256 + timestamp + DO nonce replay protection)
-      if (url.pathname === '/admin/dry-run' || url.pathname === '/admin/test-send') {
+      if (
+        url.pathname === '/admin/dry-run' ||
+        url.pathname === '/admin/status' ||
+        url.pathname === '/admin/test-send'
+      ) {
         if (request.method !== 'POST') {
           return jsonResponse({ ok: false, errorCode: 'METHOD_NOT_ALLOWED' }, 405);
         }
@@ -240,7 +278,16 @@ export function createWorkerHandler(deps: WorkerRuntimeDeps = {}) {
         }
 
         // Strict guard: NEVER allow callers to override destination chatId/threadId or inject arbitrary content
-        const forbiddenFields = ['chatId', 'chat_id', 'threadId', 'message_thread_id', 'text', 'message', 'botToken', 'token'];
+        const forbiddenFields = [
+          'chatId',
+          'chat_id',
+          'threadId',
+          'message_thread_id',
+          'text',
+          'message',
+          'botToken',
+          'token',
+        ];
         for (const field of forbiddenFields) {
           if (field in parsedBody) {
             return jsonResponse(
@@ -248,6 +295,66 @@ export function createWorkerHandler(deps: WorkerRuntimeDeps = {}) {
               400
             );
           }
+        }
+
+        // POST /admin/status — read-only operational visibility (zero secrets, zero retry)
+        if (url.pathname === '/admin/status') {
+          let eventId: string | undefined;
+          if (parsedBody.eventId !== undefined) {
+            if (
+              typeof parsedBody.eventId !== 'string' ||
+              !EVENT_ID_PATTERN.test(parsedBody.eventId.trim())
+            ) {
+              return jsonResponse({ ok: false, errorCode: 'INVALID_EVENT_ID' }, 400);
+            }
+            eventId = parsedBody.eventId.trim();
+          }
+
+          let statusFilter: DeliveryStatus | undefined;
+          if (parsedBody.status !== undefined) {
+            if (
+              typeof parsedBody.status !== 'string' ||
+              !ALL_DELIVERY_STATUSES.includes(parsedBody.status as DeliveryStatus)
+            ) {
+              return jsonResponse({ ok: false, errorCode: 'INVALID_STATUS_FILTER' }, 400);
+            }
+            statusFilter = parsedBody.status as DeliveryStatus;
+          }
+
+          let limit = 10;
+          if (parsedBody.limit !== undefined) {
+            if (
+              typeof parsedBody.limit !== 'number' ||
+              !Number.isInteger(parsedBody.limit) ||
+              parsedBody.limit < 1 ||
+              parsedBody.limit > 50
+            ) {
+              return jsonResponse({ ok: false, errorCode: 'INVALID_LIMIT' }, 400);
+            }
+            limit = parsedBody.limit;
+          }
+
+          const id = env.LUNAR_REMINDER_DO.idFromName(DO_SINGLETON_NAME);
+          const stub = env.LUNAR_REMINDER_DO.get(id);
+          const doRes = await stub.fetch('https://do.internal/internal/status', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              eventId,
+              status: statusFilter,
+              limit,
+              ...(deps.nowProvider ? { nowIso: getNow().toISOString() } : {}),
+            }),
+          });
+          if (!doRes.ok) {
+            return jsonResponse({ ok: false, errorCode: 'STATUS_QUERY_FAILED' }, 502);
+          }
+          const report = (await doRes.json()) as OperationalStatusReport;
+          return jsonResponse({
+            ok: true,
+            mode: 'admin_status',
+            statusReport: report,
+          });
         }
 
         let evalDate = getNow();

@@ -1,6 +1,6 @@
 # Hướng dẫn Cài đặt & Vận hành — TBHGN Notification & Lunar Calendar V1.0 (Phase 1 & Phase 2)
 
-> **Phạm vi tài liệu:** Tài liệu này hướng dẫn cài đặt, kiểm thử staging, kích hoạt production, tạm dừng và rollback cho **Phase 2 — Cloudflare Worker Lunar Reminder (`tbhgn-notifier-worker`)**, cùng tài liệu nguồn tham chiếu & attribution cho lõi lịch âm Việt Nam (`shared/lunarCalendar.ts`).  
+> **Phạm vi tài liệu:** Hướng dẫn đầy đủ (13 bước vận hành) cho **Phase 2 — Cloudflare Worker Lunar Reminder (`tbhgn-notifier-worker`)** sau vòng **Phase 2 Final Acceptance**, cùng tài liệu nguồn tham chiếu & attribution cho lõi lịch âm Việt Nam (`shared/lunarCalendar.ts`).  
 > **Chưa triển khai trong tài liệu này:** Task Notification Outbox (Phase 3), Bình chọn/Poll (Phase 4) và Zoom API Integration (Phase 5).
 
 ---
@@ -13,20 +13,26 @@
 - **Điều kiện sử dụng:** Sử dụng cho mục đích cộng đồng, quản lý dự án phi thương mại trong nội bộ TBHGN và ghi nhận đầy đủ nguồn gốc tác giả trong mã nguồn lẫn tài liệu.
 - **Phạm vi năm tính toán và giới hạn kiểm chứng:**
   - Hàm tính toán cho phép đầu vào từ năm `1900` đến `2100`.
-  - Bộ kiểm thử tự động hiện tại (`shared/lunarCalendar.test.ts`) đã đối chiếu độc lập **48 mốc lịch Việt Nam (1985–2035)** (gồm các năm nhuận `2025`, `2028`, `2031`, `2033`, các mốc lệch múi giờ Việt Nam UTC+7 so với Trung Quốc UTC+8 như `1985`, `2006`, `2007`, `2030`) và kiểm tra quy đổi hai chiều từng ngày giai đoạn `2025–2028` và `2033–2034`.
+  - Bộ kiểm thử tự động (`shared/lunarCalendar.test.ts`) đã đối chiếu độc lập **48 mốc lịch Việt Nam (1985–2035)** (gồm các năm nhuận `2025`, `2028`, `2031`, `2033`, các mốc lệch múi giờ Việt Nam UTC+7 so với Trung Quốc UTC+8 như `1985`, `2006`, `2007`, `2030`) và kiểm tra quy đổi hai chiều từng ngày giai đoạn `2025–2028` và `2033–2034`.
   - **Không tuyên bố độ chính xác thiên văn tuyệt đối cho toàn bộ 201 năm (1900–2100)** khi chưa đối chiếu bổ sung sai số Delta-T dài hạn ở các thập kỷ xa hơn.
 
 ---
 
-## 2. Tổng quan Kiến trúc Phase 2 (`tbhgn-notifier-worker`)
+## 2. Tổng quan Kiến trúc & Quy tắc An toàn Phase 2 (`tbhgn-notifier-worker`)
 
-- **Worker riêng biệt:** `tbhgn-notifier-worker` (đặt tại `workers/tbhgn-notifier/`), tách biệt hoàn toàn với Worker đang vận hành `zoom-su-phu-giang`.
+- **Worker riêng biệt:** `tbhgn-notifier-worker` (tại `workers/tbhgn-notifier/`), tách biệt hoàn toàn với Worker đang vận hành `zoom-su-phu-giang`.
 - **Độc lập hoàn toàn với hạ tầng App:** Không phụ thuộc Firebase Auth, trình duyệt, Express backend, VPS hay MCP Server.
 - **Thành phần trên Cloudflare:**
-  1. **Cron Trigger (`*/5 * * * *`):** Kích hoạt 5 phút/lần theo UTC; mã nguồn tự quy đổi chính xác sang ngày/giờ `Asia/Ho_Chi_Minh` (UTC+7).
-  2. **SQLite-backed Durable Object (`LunarReminderCoordinator`):** Lưu trạng thái giao nhận bền vững trong bảng `lunar_deliveries` và bảng `hmac_nonces` (chống replay).
-  3. **Telegram Adapter (`sendMessage` only):** Gửi tin vào nhóm bằng Bot hiện có; tuyệt đối không gọi `setWebhook`, `deleteWebhook`, `getUpdates`.
-- **Hạn chế liên kết Calendar:** Do App TBHGN Phase 1 điều hướng Lịch bằng React state (`AppRoute`) chưa có deep link URL trực tiếp, nút `📅 XEM LỊCH ÂM – DƯƠNG` trỏ về URL gốc hợp lệ `TBHGN_APP_URL` (`https://duan.banghadengiacngo.io.vn`).
+  1. **Cron Trigger (`*/5 * * * *`):** Kích hoạt 5 phút/lần theo UTC. `controller.scheduledTime` chỉ dùng làm metadata; **thời gian thực thi thực tế** quyết định ngày nghiệp vụ `Asia/Ho_Chi_Minh` (UTC+7), cửa sổ gửi, retry và expiration.
+  2. **Ranh giới cửa sổ gửi:** Mặc định từ **`06:00:00` đến hết phút `12:00` (`12:00:59+07:00`)** trong cùng ngày 14 hoặc 28 âm lịch. Từ **`12:01:00+07:00`** trở đi: mọi Cron trễ bị chặn (`after_send_window`), mọi retry đến hạn chuyển sang `expired`, và hệ thống kiểm tra lại thời gian thực ngay trước khi gọi mạng gửi Telegram (`PRE_SEND_WINDOW_EXPIRED`). Không bao giờ gửi bù ngày cũ.
+  3. **SQLite-backed Durable Object (`LunarReminderCoordinator`):** Dùng API giao dịch chính thức `storage.transactionSync(...)` (không gọi `BEGIN`/`COMMIT` thô, không gọi `fetch` trong transaction) để Atomic Claim trước khi gửi Telegram, lưu bảng `lunar_deliveries` và `hmac_nonces`.
+  4. **Telegram Adapter (`sendMessage` only):** Gửi tin bằng Bot hiện có; tuyệt đối không gọi `setWebhook`, `deleteWebhook`, `getUpdates`.
+     - `200` + `ok: true` + `message_id` hợp lệ → `sent`
+     - `429` (rate limit từ chối trước khi gửi) → `retry_pending` (tối đa 3 lần, backoff 60s/300s/900s hoặc theo `retry_after`, giới hạn trong cửa sổ cùng ngày)
+     - `4xx` khác / `200 ok: false` → `failed` (không retry)
+     - **HTTP `5xx` (500/502/503/504), timeout, lỗi mạng, JSON 200 hỏng, hoặc stale `sending` lease** → **`delivery_unknown`** (không tự retry để tránh gửi trùng vào nhóm)
+  5. **Liên kết Calendar (`/?view=calendar`):** Nút `📅 XEM LỊCH ÂM – DƯƠNG` mở `https://duan.banghadengiacngo.io.vn/?view=calendar`. App TBHGN chỉ chấp nhận giá trị allowlist `calendar`, bảo toàn route qua quá trình đăng nhập Google và không bypass `AuthGate` hay mở rộng RBAC.
+  6. **Giám sát vận hành tối giản (`POST /admin/status`):** Bảo vệ bằng HMAC-SHA256 + timestamp ±300s + nonce chống replay trong DO SQLite; trả về trạng thái (`sent`, `retry_pending`, `delivery_unknown`, `failed`, `expired`), số lần thử, `updatedAt` và mã lỗi đã lọc sạch dữ liệu nhạy cảm. Không công khai qua `GET /health` và không tự retry `delivery_unknown`.
 
 ---
 
@@ -41,11 +47,11 @@
 | `LUNAR_REMINDER_ENABLED` | `false` | Công tắc bật/tắt gửi tự động (mặc định **TẮT**) |
 | `LUNAR_REMINDER_HOUR` | `6` | Giờ bắt đầu gửi theo `Asia/Ho_Chi_Minh` |
 | `LUNAR_REMINDER_MINUTE` | `0` | Phút bắt đầu gửi theo `Asia/Ho_Chi_Minh` |
-| `LUNAR_REMINDER_WINDOW_END_HOUR` | `12` | Giờ kết thúc cửa sổ gửi bù buổi sáng |
+| `LUNAR_REMINDER_WINDOW_END_HOUR` | `12` | Giờ kết thúc cửa sổ gửi bù (hết phút `12:00`, tức `12:00:59+07:00`) |
 | `LUNAR_REMINDER_WINDOW_END_MINUTE` | `0` | Phút kết thúc cửa sổ gửi bù buổi sáng |
 | `LUNAR_REMINDER_INCLUDE_LEAP_MONTHS` | `true` | Có nhắc ngày 14 & 28 của tháng nhuận hay không |
 | `LUNAR_REMINDER_RETENTION_DAYS` | `400` | Số ngày lưu bản ghi SQLite trước khi dọn cũ (> 1 năm âm lịch + tháng nhuận) |
-| `TBHGN_APP_URL` | `https://duan.banghadengiacngo.io.vn` | URL gốc hợp lệ gắn vào nút Xem Lịch |
+| `TBHGN_APP_URL` | `https://duan.banghadengiacngo.io.vn` | URL gốc hợp lệ (nút Telegram tự nối `/?view=calendar`) |
 | `ADMIN_TEST_SEND_ENABLED` | `false` | Bật/tắt endpoint `POST /admin/test-send` (mặc định **TẮT**) |
 
 ### 3.2. Cloudflare Secrets (CHỈ nạp bằng `wrangler secret put`)
@@ -53,123 +59,177 @@
 | Secret | Bắt buộc | Ghi chú |
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | Bắt buộc khi gửi tin | Token của Bot hiện hữu (KHÔNG sửa webhook của Bot) |
-| `TELEGRAM_CHAT_ID` | Bắt buộc khi gửi tin | Chat ID nhóm staging khi test, sau đó đổi sang nhóm chính thức khi nghiệm thu |
+| `TELEGRAM_CHAT_ID` | Bắt buộc khi gửi tin | Chat ID nhóm staging khi test, sau đó đổi sang nhóm chính thức khi được phê duyệt |
 | `TELEGRAM_THREAD_ID` | Tùy chọn | ID chủ đề (Forum Topic) nếu nhóm Telegram bật Topics |
-| `ADMIN_HMAC_SECRET` | Tùy chọn (khuyến nghị >= 32 ký tự ngẫu nhiên) | Khóa ký HMAC-SHA256 cho `POST /admin/dry-run` và `POST /admin/test-send` |
+| `ADMIN_HMAC_SECRET` | Khuyến nghị (>= 32 ký tự ngẫu nhiên) | Khóa ký HMAC-SHA256 cho `POST /admin/dry-run`, `POST /admin/status`, `POST /admin/test-send` |
 
 ---
 
-## 4. Hướng dẫn tạo Worker, Durable Object Binding & Secrets trên Cloudflare
+## 4. Quy trình 13 bước Kiểm thử Cục bộ & Triển khai Cloudflare
 
-Thực hiện trên máy phát triển (ví dụ `/home/quoc/GIACNGO/app`) sau khi đã pull mã nguồn Phase 2:
+> **Lưu ý:** Thực hiện kiểm thử cục bộ trên máy phát triển (ví dụ `/home/quoc/GIACNGO/app`) với Node.js `>= 22`. Không cài dịch vụ hệ thống mới lên VPS production và chỉ triển khai production sau khi được phê duyệt.
 
+### Bước 1 — Kiểm tra Cloudflare Free Plan và quota
+Đăng nhập Cloudflare Dashboard → **Workers & Pages** và kiểm tra trước khi tạo Worker:
+- Tổng số **Cron Triggers** đang dùng trên toàn tài khoản (gồm `zoom-su-phu-giang` và các Worker khác) vẫn còn trống ít nhất **1** Cron Trigger.
+- Tài khoản hỗ trợ **SQLite-backed Durable Objects** (`new_sqlite_classes` trên Workers Free Plan).
+- Mức sử dụng dự kiến của `tbhgn-notifier-worker`: ~288 lượt Cron/ngày (~8.640 req/tháng, < 0,3% hạn mức Free Plan 100.000 req/ngày), ~144 lượt gọi DO/tháng (vào 2 buổi sáng 14 & 28 âm lịch), ~24–26 dòng SQLite/năm (< 100 KB). Chi phí dự kiến: **$0/tháng** trong phạm vi Free Plan.
+
+### Bước 2 — Xác minh Worker độc lập & kiểm thử Cloudflare Native Runtime cục bộ
 ```bash
 cd workers/tbhgn-notifier
-npm install
-
-# 1. Đăng nhập tài khoản Cloudflare
-npx wrangler login
-
-# 2. Kiểm tra type & dry-run bundle (không deploy lên mạng)
+npm ci
 npm run typecheck
 npm run deploy:dry-run
 
-# 3. Kiểm thử runtime Cloudflare Workers + SQLite Durable Object cục bộ
+# Chạy bộ kiểm thử native Cloudflare workerd (SQLite DO, transactionSync, concurrency, restart, crash recovery, Telegram mock)
+npm run test:runtime
+
+# Hoặc chạy local server thủ công để kiểm tra /health, /preview, /__scheduled
 npx wrangler dev --test-scheduled
 ```
-
-Trong cửa sổ terminal thứ 2 khi `wrangler dev --test-scheduled` đang chạy (mặc định cổng `8787`):
-
+Trong terminal thứ 2 khi `wrangler dev --test-scheduled` đang chạy (mặc định cổng `8787`):
 ```bash
-# Kiểm tra /health (không lộ secret)
 curl -s http://127.0.0.1:8787/health | jq .
-
-# Kiểm tra /preview cho ngày 14 tháng 6 nhuận 2025
 curl -s "http://127.0.0.1:8787/preview?date=2025-08-07&count=6" | jq .
-
-# Kích hoạt thủ công sự kiện Cron cục bộ (khi LUNAR_REMINDER_ENABLED=false sẽ trả về skipped)
 curl -s "http://127.0.0.1:8787/__scheduled?cron=*/5+*+*+*+*"
 ```
 
-Khi đã sẵn sàng tạo Worker mới trên Cloudflare (lưu ý: `LUNAR_REMINDER_ENABLED` vẫn đang là `"false"` nên chưa gửi tin tự động):
-
+### Bước 3 — Đăng nhập Cloudflare & kiểm tra SQLite Durable Object migration (`v1`)
 ```bash
-# 4. Deploy lần đầu (Cloudflare tự áp migration v1 tạo SQLite Durable Object `LunarReminderCoordinator`)
-npx wrangler deploy
+npx wrangler login
+npx wrangler whoami
+```
+Xác nhận trong `workers/tbhgn-notifier/wrangler.toml`:
+- `name = "tbhgn-notifier-worker"` (không trùng `zoom-su-phu-giang`)
+- `[[migrations]]` có `tag = "v1"` và `new_sqlite_classes = ["LunarReminderCoordinator"]`
+- `LUNAR_REMINDER_ENABLED = "false"` và `ADMIN_TEST_SEND_ENABLED = "false"`
 
-# 5. Nạp Secrets (KHÔNG lưu vào file hay Git)
+### Bước 4 — Xác nhận Cron Trigger (`*/5 * * * *`)
+Xác nhận khối `[triggers]` trong `wrangler.toml` khai báo `crons = ["*/5 * * * *"]`.
+
+### Bước 5 — Nạp Secrets (KHÔNG ghi vào file, Git hay chat)
+Nếu Worker chưa tồn tại trên tài khoản, chạy Bước 6 trước để tạo Worker (với `LUNAR_REMINDER_ENABLED = "false"`), sau đó nạp Secrets:
+```bash
+# Tạo khóa HMAC mạnh cục bộ (copy output vào lệnh secret put, không lưu vào repo)
+openssl rand -hex 32
+
 npx wrangler secret put TELEGRAM_BOT_TOKEN
-npx wrangler secret put TELEGRAM_CHAT_ID
-# Tùy chọn nếu dùng Forum Topic:
+npx wrangler secret put TELEGRAM_CHAT_ID       # Dùng Chat ID nhóm STAGING trước
+# Nếu nhóm dùng Forum Topic:
 # npx wrangler secret put TELEGRAM_THREAD_ID
-# Tùy chọn tạo khóa HMAC mạnh (tối thiểu 32 ký tự hex):
-# openssl rand -hex 32  (dùng output để nạp vào lệnh dưới)
 npx wrangler secret put ADMIN_HMAC_SECRET
 ```
 
----
+### Bước 6 — Deploy lần đầu với `LUNAR_REMINDER_ENABLED=false`
+```bash
+npx wrangler deploy
+```
+Kiểm tra `GET /health` trên URL Worker vừa triển khai:
+```bash
+curl -s https://<worker-subdomain>.workers.dev/health | jq .
+# Kỳ vọng: ok=true, service="tbhgn-notifier-worker", enabled=false, schedulerConfigured=true, timezone="Asia/Ho_Chi_Minh"
+```
 
-## 5. Hướng dẫn kiểm thử bằng nhóm Telegram Staging
+### Bước 7 — Thiết lập nhóm Telegram Staging
+1. Tạo một **nhóm Telegram thử nghiệm (staging)** riêng, thêm Bot hiện có vào nhóm và cấp quyền gửi tin.
+2. Lấy `chat_id` của nhóm staging (tuyệt đối **không** gọi `setWebhook`/`deleteWebhook`/`getUpdates` làm ảnh hưởng `zoom-su-phu-giang`).
+3. Đảm bảo `TELEGRAM_CHAT_ID` đang trỏ tới nhóm staging (Bước 5).
 
-1. Tạo một **nhóm Telegram thử nghiệm (staging)** riêng, thêm Bot hiện có vào nhóm và lấy `chat_id` của nhóm staging (chỉ lấy bằng nhóm thử nghiệm, **không thay đổi webhook của Bot**).
-2. Nạp `TELEGRAM_CHAT_ID` bằng ID của **nhóm staging** qua `npx wrangler secret put TELEGRAM_CHAT_ID`.
-3. Tạm bật `ADMIN_TEST_SEND_ENABLED = "true"` trên bản staging (hoặc dùng `wrangler.toml` môi trường staging) và deploy lại.
-4. Gọi `POST /admin/test-send` kèm chữ ký HMAC-SHA256 hợp lệ (`X-TBHGN-Timestamp`, `X-TBHGN-Nonce`, `X-TBHGN-Signature`):
-   - Xác nhận tin nhắn `[KIỂM THỬ] THÔNG BÁO NHẮC LỊCH ÂM` hiển thị đúng định dạng tiếng Việt, ngày dương/âm, và nút `📅 XEM LỊCH ÂM – DƯƠNG` mở đúng `https://duan.banghadengiacngo.io.vn`.
-   - Thử gọi lại **cùng nonce** lần thứ 2 → xác nhận nhận `409 NONCE_REPLAYED`.
-   - Thử truyền `{ "chatId": "..." }` → xác nhận nhận `400 FORBIDDEN_OVERRIDE_FIELD`.
-5. Xác nhận Worker `zoom-su-phu-giang` vẫn nhận lệnh/webhook bình thường, không bị ảnh hưởng.
-6. Đặt lại `ADMIN_TEST_SEND_ENABLED = "false"` sau khi kiểm thử staging hoàn tất.
+### Bước 8 — Kiểm thử gửi tin có chữ ký HMAC (`POST /admin/test-send`)
+1. Tạm đổi `ADMIN_TEST_SEND_ENABLED = "true"` (giữ nguyên `LUNAR_REMINDER_ENABLED = "false"`) và `npx wrangler deploy`.
+2. Gửi request có chữ ký HMAC-SHA256 hợp lệ từ máy quản trị (không đưa secret vào lịch sử lệnh hoặc repo; truyền qua biến môi trường phiên shell `ADMIN_HMAC_SECRET`):
+```bash
+WORKER_URL="https://<worker-subdomain>.workers.dev" node -e '
+const crypto = require("crypto");
+const secret = process.env.ADMIN_HMAC_SECRET;
+const pathname = "/admin/test-send";
+const body = JSON.stringify({});
+const ts = String(Math.floor(Date.now() / 1000));
+const nonce = crypto.randomBytes(16).toString("hex");
+const sig = crypto.createHmac("sha256", secret)
+  .update(`${ts}.${nonce}.POST.${pathname}.${body}`)
+  .digest("hex");
+fetch(process.env.WORKER_URL + pathname, {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    "x-tbhgn-timestamp": ts,
+    "x-tbhgn-nonce": nonce,
+    "x-tbhgn-signature": sig,
+  },
+  body,
+}).then(async (r) => console.log(r.status, await r.text()));
+'
+```
+3. Kiểm tra trên nhóm staging:
+   - Tin nhắn hiển thị tiêu đề `[KIỂM THỬ] THÔNG BÁO NHẮC LỊCH ÂM`, đúng ngày dương/âm, nút `📅 XEM LỊCH ÂM – DƯƠNG` mở đúng `https://duan.banghadengiacngo.io.vn/?view=calendar`.
+   - Mở liên kết từ Telegram: xác nhận đi qua `AuthGate` (không bypass đăng nhập) và sau khi đăng nhập mở đúng màn hình **Lịch Âm – Dương**.
+   - Xác nhận Worker `zoom-su-phu-giang` vẫn hoạt động bình thường.
 
----
+### Bước 9 — Kiểm tra trạng thái giao nhận bằng HMAC (`POST /admin/status`)
+Sử dụng cùng cơ chế ký HMAC để truy vấn trạng thái chỉ đọc (`sent`, `retry_pending`, `delivery_unknown`, `failed`, `expired`, `attempts`, `updatedAt`, `lastErrorCode` đã lọc nhạy cảm):
+```bash
+WORKER_URL="https://<worker-subdomain>.workers.dev" node -e '
+const crypto = require("crypto");
+const secret = process.env.ADMIN_HMAC_SECRET;
+const pathname = "/admin/status";
+const body = JSON.stringify({ limit: 10 });
+const ts = String(Math.floor(Date.now() / 1000));
+const nonce = crypto.randomBytes(16).toString("hex");
+const sig = crypto.createHmac("sha256", secret)
+  .update(`${ts}.${nonce}.POST.${pathname}.${body}`)
+  .digest("hex");
+fetch(process.env.WORKER_URL + pathname, {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    "x-tbhgn-timestamp": ts,
+    "x-tbhgn-nonce": nonce,
+    "x-tbhgn-signature": sig,
+  },
+  body,
+}).then(async (r) => console.log(r.status, await r.text()));
+'
+```
+- Hỗ trợ lọc tùy chọn: `{ "status": "delivery_unknown", "limit": 10 }` hoặc `{ "eventId": "evt_lunar_2026_01_N_14" }`.
+- Endpoint này chỉ đọc, **không** trả về Chat ID / Token / Secret / chữ ký và **không** tự retry `delivery_unknown`.
 
-## 6. Hướng dẫn kích hoạt Production sau khi nghiệm thu
+### Bước 10 — Tắt chế độ test (`ADMIN_TEST_SEND_ENABLED=false`)
+Ngay sau khi staging đạt yêu cầu:
+1. Đặt lại `ADMIN_TEST_SEND_ENABLED = "false"` trong `workers/tbhgn-notifier/wrangler.toml`.
+2. Deploy lại (`npx wrangler deploy`) và xác nhận gọi lại `POST /admin/test-send` trả về `403 ADMIN_TEST_SEND_DISABLED`.
 
-Chỉ thực hiện sau khi AI kiến trúc sư nghiệm thu kết quả staging:
-
-1. Cập nhật secret `TELEGRAM_CHAT_ID` sang Chat ID của nhóm chính thức **BĂNG HÀ đến GIÁC NGỘ**:
+### Bước 11 — Quy trình chuyển sang nhóm Production (**BĂNG HÀ đến GIÁC NGỘ**)
+Chỉ thực hiện sau khi AI kiến trúc sư và Quản trị viên phê duyệt chuyển sang production:
+1. Cập nhật secret `TELEGRAM_CHAT_ID` sang Chat ID nhóm chính thức **BĂNG HÀ đến GIÁC NGỘ** (và `TELEGRAM_THREAD_ID` nếu nhóm dùng Forum Topic):
    ```bash
    npx wrangler secret put TELEGRAM_CHAT_ID
    ```
-2. Đảm bảo `ADMIN_TEST_SEND_ENABLED = "false"` và `LUNAR_REMINDER_ENABLED = "true"` trong `workers/tbhgn-notifier/wrangler.toml`.
-3. Deploy Worker:
+   *(Lưu ý: Khóa `delivery_key` có chứa hàm băm đích gửi `destination_key`, nên bản ghi đã gửi ở nhóm staging không va chạm với nhóm production.)*
+2. Kiểm tra lại `ADMIN_TEST_SEND_ENABLED = "false"`.
+
+### Bước 12 — Quy trình kích hoạt lịch nhắc tự động (`LUNAR_REMINDER_ENABLED=true`)
+1. Đổi `LUNAR_REMINDER_ENABLED = "true"` trong `workers/tbhgn-notifier/wrangler.toml`.
+2. Chạy `npx wrangler deploy`.
+3. Xác minh lại `GET /health`:
    ```bash
-   npx wrangler deploy
+   curl -s https://<worker-subdomain>.workers.dev/health | jq .
+   # Kỳ vọng: ok=true, schedulerConfigured=true, enabled=true, scheduleWindowVN="06:00-12:00", includeLeapMonths=true
    ```
-4. Kiểm tra lại:
-   ```bash
-   curl -s https://<your-worker-subdomain>.workers.dev/health
-   # Kỳ vọng: ok=true, schedulerConfigured=true, enabled=true, timezone="Asia/Ho_Chi_Minh"
-   ```
+4. Sau sáng ngày 14 hoặc 28 âm lịch đầu tiên, gọi `POST /admin/status` để xác nhận trạng thái `sent` và `telegramMessageId`.
 
----
+### Bước 13 — Tạm dừng (Pause) và Rollback
 
-## 7. Hướng dẫn Tạm dừng lịch nhắc & Rollback Worker
+#### Tạm dừng khẩn cấp (không xóa dữ liệu SQLite Durable Object)
+- Đổi `LUNAR_REMINDER_ENABLED = "false"` trong `wrangler.toml` rồi chạy `npx wrangler deploy` (hoặc chỉnh trực tiếp trên Cloudflare Dashboard → Worker `tbhgn-notifier-worker` → Settings → Variables and Secrets → Save).
+- Cron sẽ bỏ qua ngay (`reason: "disabled"`), toàn bộ lịch sử `sent` trong SQLite Durable Object được bảo toàn.
 
-### Tạm dừng khẩn cấp (không xóa dữ liệu Durable Object)
-- Đổi `LUNAR_REMINDER_ENABLED = "false"` trong `wrangler.toml` (hoặc trên Cloudflare Dashboard → Worker `tbhgn-notifier-worker` → Settings → Variables and Secrets) và chạy `npx wrangler deploy` (hoặc Save trên Dashboard).
-- Cron vẫn có thể chạy nhưng sẽ bỏ qua ngay ở bước đầu (`reason: "disabled"`), toàn bộ trạng thái `sent` trong SQLite Durable Object vẫn được giữ nguyên.
-
-### Rollback phiên bản Worker
+#### Rollback phiên bản Worker
 ```bash
-# Xem lịch sử bản triển khai gần nhất
 npx wrangler deployments list
-
-# Quay về phiên bản trước đó (không xóa SQLite Durable Object)
 npx wrangler rollback
 ```
+*(Rollback không xóa SQLite Durable Object và không ảnh hưởng Worker `zoom-su-phu-giang`.)*
 
-> **Lưu ý về xử lý `delivery_unknown`:** Nếu có sự cố mạng/timeout làm bản ghi chuyển sang trạng thái `delivery_unknown`, hệ thống **chủ động không tự gửi lại** để tránh gửi trùng vào nhóm. Quản trị viên chỉ cần kiểm tra trực tiếp nhóm Telegram sáng hôm đó; nếu chưa thấy tin có thể nhắc thủ công 1 lần mà không cần can thiệp database.
-
----
-
-## 8. Chi phí dự kiến & Giới hạn Cloudflare Workers Free Plan cần đối chiếu
-
-Với quy mô 1 Cron Trigger `*/5 * * * *` (= **288 lượt/ngày**, ~8.640 lượt/tháng) và chỉ gọi Durable Object vào buổi sáng 2 ngày/tháng (ngày 14 và 28 âm lịch):
-
-- **Workers Requests:** ~8.640 req/tháng (hạn mức Free Plan tham chiếu: ~100.000 req/ngày — sử dụng < 0,3%).
-- **SQLite-backed Durable Objects (Free Plan):** Chỉ ~144 lượt gọi DO/tháng (vào 2 buổi sáng 14 & 28 âm lịch, mỗi buổi sáng 06:00–12:00 khoảng 72 tick) và ~24–26 bản ghi/năm (< 100 KB dung lượng SQLite).
-- **Cần tự đối chiếu trên Cloudflare Dashboard trước khi kích hoạt production:**
-  - Số lượng Cron Triggers còn trống trên tài khoản Cloudflare hiện tại (Free Plan giới hạn tổng số Cron Triggers trên toàn tài khoản — cần kiểm tra xem `zoom-su-phu-giang` và các Worker khác đang dùng bao nhiêu).
-  - Xác nhận tài khoản Cloudflare hiện hỗ trợ `new_sqlite_classes` trên Workers Free Plan (theo chính sách Cloudflare 2025+, SQLite-backed Durable Objects khả dụng trên Free Plan với hạn mức miễn phí hằng ngày; nếu tài khoản chưa bật quyền Durable Objects sẽ cần kích hoạt trong mục Workers & Pages).
-  - Dự kiến chi phí phát sinh: **$0/tháng** trong phạm vi hạn mức Free Plan.
+> **Quy trình khi thấy trạng thái `delivery_unknown` trong `POST /admin/status`:** Hệ thống chủ động không tự retry để tránh spam trùng. Quản trị viên mở trực tiếp nhóm Telegram sáng hôm đó kiểm tra; nếu tin chưa vào nhóm thì gửi nhắc thủ công 1 lần mà không cần can thiệp SQLite.

@@ -169,7 +169,7 @@ test('Scheduler: leap month enabled vs disabled & no backfill next day', () => {
   const formatted = formatLunarReminderMessage(resWithLeap.event!, withLeap.appUrl);
   assert.match(formatted.text, /\(Tháng nhuận\)/);
   assert.equal(formatted.buttonText, '📅 XEM LỊCH ÂM – DƯƠNG');
-  assert.equal(formatted.buttonUrl, 'https://duan.banghadengiacngo.io.vn');
+  assert.equal(formatted.buttonUrl, 'https://duan.banghadengiacngo.io.vn/?view=calendar');
 
   const withoutLeap = parseWorkerConfig({
     LUNAR_REMINDER_ENABLED: 'true',
@@ -210,11 +210,12 @@ test('Durable Object (real SQLite): repeated calls, concurrent requests, and con
     const worker = createWorkerHandler();
 
     const tickTimeMs = Date.parse('2026-03-02T06:00:00+07:00'); // 14/01/2026
+    const tickDate = new Date(tickTimeMs);
 
     // Two concurrent Cron invocations at the exact same millisecond
     const [r1, r2] = await Promise.all([
-      worker.handleScheduledTick(tickTimeMs, env),
-      worker.handleScheduledTick(tickTimeMs, env),
+      worker.handleScheduledTick(tickTimeMs, env, tickDate),
+      worker.handleScheduledTick(tickTimeMs, env, tickDate),
     ]);
 
     assert.equal(telegramCalls, 1, 'Concurrent Cron invocations must send strictly 1 Telegram message');
@@ -223,8 +224,10 @@ test('Durable Object (real SQLite): repeated calls, concurrent requests, and con
     assert.equal(outcomes.filter((o) => o?.claimReason === 'already_in_flight').length, 1);
 
     // Subsequent repeated Cron invocations later in the same morning (06:05, 06:10, 09:00)
-    const r3 = await worker.handleScheduledTick(Date.parse('2026-03-02T06:05:00+07:00'), env);
-    const r4 = await worker.handleScheduledTick(Date.parse('2026-03-02T09:00:00+07:00'), env);
+    const t0605 = new Date('2026-03-02T06:05:00+07:00');
+    const t0900 = new Date('2026-03-02T09:00:00+07:00');
+    const r3 = await worker.handleScheduledTick(t0605.getTime(), env, t0605);
+    const r4 = await worker.handleScheduledTick(t0900.getTime(), env, t0900);
     assert.equal(telegramCalls, 1);
     assert.equal(r3.outcome?.deliveryStatus, 'sent');
     assert.equal(r3.outcome?.claimReason, 'already_sent');
@@ -256,7 +259,8 @@ test('Durable Object (real on-disk SQLite): state persists across Worker/DO rest
     env1 = buildBaseEnv({ LUNAR_REMINDER_DO: binding1.namespace });
     const worker1 = createWorkerHandler();
 
-    const first = await worker1.handleScheduledTick(Date.parse('2026-03-02T06:00:00+07:00'), env1);
+    const t0600 = new Date('2026-03-02T06:00:00+07:00');
+    const first = await worker1.handleScheduledTick(t0600.getTime(), env1, t0600);
     assert.equal(first.outcome?.deliveryStatus, 'sent');
     assert.equal(first.outcome?.telegramMessageId, 901);
     assert.equal(telegramCalls, 1);
@@ -274,7 +278,8 @@ test('Durable Object (real on-disk SQLite): state persists across Worker/DO rest
     env2 = buildBaseEnv({ LUNAR_REMINDER_DO: binding2.namespace });
     const worker2 = createWorkerHandler();
 
-    const afterRestart = await worker2.handleScheduledTick(Date.parse('2026-03-02T06:10:00+07:00'), env2);
+    const t0610 = new Date('2026-03-02T06:10:00+07:00');
+    const afterRestart = await worker2.handleScheduledTick(t0610.getTime(), env2, t0610);
     assert.equal(afterRestart.outcome?.deliveryStatus, 'sent');
     assert.equal(afterRestart.outcome?.claimReason, 'already_sent');
     assert.equal(telegramCalls, 1, 'Restarted Worker must NOT resend already-sent event');
@@ -287,7 +292,8 @@ test('Durable Object (real on-disk SQLite): state persists across Worker/DO rest
       LUNAR_REMINDER_DO: binding3.namespace,
       TELEGRAM_CHAT_ID: '-1001112223334',
     });
-    const otherDest = await worker2.handleScheduledTick(Date.parse('2026-03-02T06:15:00+07:00'), env3);
+    const t0615 = new Date('2026-03-02T06:15:00+07:00');
+    const otherDest = await worker2.handleScheduledTick(t0615.getTime(), env3, t0615);
     assert.equal(otherDest.outcome?.deliveryStatus, 'sent');
     assert.equal(telegramCalls, 2);
 
@@ -364,19 +370,17 @@ test('Durable Object (real SQLite): crash after claim & crash after Telegram 200
   }
 });
 
-test('Durable Object (real SQLite): bounded retries (429/500), expired events, delivery_unknown halt, and 400-day retention', async () => {
+test('Durable Object (real SQLite): bounded retries (429), expired events, delivery_unknown halt, and 400-day retention', async () => {
   const storage = new NodeSqliteDurableStorage(':memory:');
   try {
     let telegramCalls = 0;
     const mockFetch = buildMockTelegramFetch(async () => {
       telegramCalls += 1;
-      if (telegramCalls === 1) {
-        return new Response(
-          JSON.stringify({ ok: false, error_code: 429, parameters: { retry_after: 120 } }),
-          { status: 429 }
-        );
-      }
-      return new Response('Internal Server Error', { status: 500 });
+      const retryAfter = telegramCalls === 1 ? 120 : 60;
+      return new Response(
+        JSON.stringify({ ok: false, error_code: 429, parameters: { retry_after: retryAfter } }),
+        { status: 429 }
+      );
     });
 
     let env!: WorkerEnv;
@@ -411,13 +415,13 @@ test('Durable Object (real SQLite): bounded retries (429/500), expired events, d
     assert.equal(duringBackoff.claimReason, 'retry_backoff_active');
     assert.equal(telegramCalls, 1);
 
-    // Attempt 2 at +125s -> 500 -> retry_pending (backoff 300s)
+    // Attempt 2 at +125s -> 429 -> retry_pending (backoff 300s)
     const a2 = await coordinator.dispatchLunarEvent(event, new Date('2026-03-02T06:02:05+07:00'));
     assert.equal(a2.deliveryStatus, 'retry_pending');
     assert.equal(a2.attempts, 2);
     assert.equal(telegramCalls, 2);
 
-    // Attempt 3 at +10m -> 500 -> hits maxAttempts=3 -> terminal `failed`
+    // Attempt 3 at +10m -> 429 -> hits maxAttempts=3 -> terminal `failed`
     const a3 = await coordinator.dispatchLunarEvent(event, new Date('2026-03-02T06:10:00+07:00'));
     assert.equal(a3.deliveryStatus, 'failed');
     assert.equal(a3.attempts, 3);
@@ -451,7 +455,7 @@ test('Durable Object (real SQLite): bounded retries (429/500), expired events, d
   }
 });
 
-test('Durable Object (real SQLite): Telegram timeout transitions to delivery_unknown and is NEVER unconditionally retried', async () => {
+test('Durable Object (real SQLite): Telegram timeout and HTTP 5xx transition to delivery_unknown and are NEVER unconditionally retried', async () => {
   const storage = new NodeSqliteDurableStorage(':memory:');
   try {
     let telegramCalls = 0;
@@ -474,18 +478,43 @@ test('Durable Object (real SQLite): Telegram timeout transitions to delivery_unk
     env = buildBaseEnv({ LUNAR_REMINDER_DO: namespace });
     const worker = createWorkerHandler();
 
-    const first = await worker.handleScheduledTick(Date.parse('2026-03-02T06:00:00+07:00'), env);
+    const t0600 = new Date('2026-03-02T06:00:00+07:00');
+    const first = await worker.handleScheduledTick(t0600.getTime(), env, t0600);
     assert.equal(first.outcome?.deliveryStatus, 'delivery_unknown');
     assert.equal(first.outcome?.errorCode, 'TELEGRAM_TIMEOUT_UNKNOWN');
     assert.equal(telegramCalls, 1);
 
     // Subsequent Cron invocations (06:05, 06:30) MUST NOT blindly retry
-    const second = await worker.handleScheduledTick(Date.parse('2026-03-02T06:05:00+07:00'), env);
-    const third = await worker.handleScheduledTick(Date.parse('2026-03-02T06:30:00+07:00'), env);
+    const t0605 = new Date('2026-03-02T06:05:00+07:00');
+    const t0630 = new Date('2026-03-02T06:30:00+07:00');
+    const second = await worker.handleScheduledTick(t0605.getTime(), env, t0605);
+    const third = await worker.handleScheduledTick(t0630.getTime(), env, t0630);
     assert.equal(second.outcome?.deliveryStatus, 'delivery_unknown');
     assert.equal(second.outcome?.claimReason, 'delivery_unknown_manual_check');
     assert.equal(third.outcome?.deliveryStatus, 'delivery_unknown');
     assert.equal(telegramCalls, 1, 'delivery_unknown must never be unconditionally retried');
+
+    // HTTP 500/502/504 on another lunar reminder day -> delivery_unknown, NEVER auto-retried
+    let calls5xx = 0;
+    const fetch502 = buildMockTelegramFetch(
+      () => {
+        calls5xx += 1;
+        return new Response('Bad Gateway', { status: 502 });
+      }
+    );
+    let env5xx!: WorkerEnv;
+    const binding5xx = createTestDoBinding(storage, () => env5xx, { fetchImpl: fetch502 });
+    env5xx = buildBaseEnv({ LUNAR_REMINDER_DO: binding5xx.namespace });
+
+    const t28a = new Date('2026-03-16T06:00:00+07:00');
+    const t28b = new Date('2026-03-16T06:10:00+07:00');
+    const res502a = await worker.handleScheduledTick(t28a.getTime(), env5xx, t28a);
+    const res502b = await worker.handleScheduledTick(t28b.getTime(), env5xx, t28b);
+    assert.equal(res502a.outcome?.deliveryStatus, 'delivery_unknown');
+    assert.equal(res502a.outcome?.errorCode, 'TELEGRAM_HTTP_502_UNKNOWN');
+    assert.equal(res502b.outcome?.deliveryStatus, 'delivery_unknown');
+    assert.equal(res502b.outcome?.claimReason, 'delivery_unknown_manual_check');
+    assert.equal(calls5xx, 1, 'HTTP 5xx ambiguous response must never be auto-retried');
   } finally {
     storage.close();
   }
@@ -556,15 +585,25 @@ test('Telegram adapter: 200 ok, 429 retry_after, 401, 403, 500, timeout, invalid
   assert.equal(r403.outcome, 'permanent_error');
   assert.equal(r403.errorCode, 'TELEGRAM_HTTP_403');
 
-  // 500 Internal Server Error
+  // 500 Internal Server Error -> delivery_unknown (never blindly retried on non-idempotent POST)
   const r500 = await sendTelegramReminder({
     botToken: FAKE_BOT_TOKEN,
     chatId: FAKE_CHAT_ID,
     text: 'Test',
     fetchImpl: buildMockTelegramFetch(() => new Response('Server Error', { status: 500 })),
   });
-  assert.equal(r500.outcome, 'retryable_error');
-  assert.equal(r500.errorCode, 'TELEGRAM_HTTP_500');
+  assert.equal(r500.outcome, 'delivery_unknown');
+  assert.equal(r500.errorCode, 'TELEGRAM_HTTP_500_UNKNOWN');
+
+  // 504 Gateway Timeout -> delivery_unknown
+  const r504 = await sendTelegramReminder({
+    botToken: FAKE_BOT_TOKEN,
+    chatId: FAKE_CHAT_ID,
+    text: 'Test',
+    fetchImpl: buildMockTelegramFetch(() => new Response('Gateway Timeout', { status: 504 })),
+  });
+  assert.equal(r504.outcome, 'delivery_unknown');
+  assert.equal(r504.errorCode, 'TELEGRAM_HTTP_504_UNKNOWN');
 
   // Timeout (AbortError) -> delivery_unknown
   const rTimeout = await sendTelegramReminder({
@@ -773,4 +812,305 @@ test('Security: /health & /preview never leak secrets, no public send endpoint, 
   const stagingSendRes = await worker.fetch(stagingSendReq, stagingEnv);
   assert.equal(stagingSendRes.status, 200);
   assert.equal(telegramCalls, 1);
+});
+
+// ============================================================================
+// 5. PHASE 2 FINAL ACCEPTANCE — P0.2 ACTUAL-TIME SAFETY REGRESSION TESTS
+// ============================================================================
+
+test('P0.2 Actual-Time Safety: delayed Cron scenarios, post-window retry expiration, UTC vs UTC+7 crossover, and pre-send re-check', async () => {
+  const storage = new NodeSqliteDurableStorage(':memory:');
+  try {
+    let telegramCalls = 0;
+    let nextResponse: () => Response = () =>
+      new Response(JSON.stringify({ ok: true, result: { message_id: 1000 + telegramCalls } }), {
+        status: 200,
+      });
+
+    const mockFetch = buildMockTelegramFetch(() => {
+      telegramCalls += 1;
+      return nextResponse();
+    });
+
+    let env!: WorkerEnv;
+    const { namespace } = createTestDoBinding(storage, () => env, {
+      fetchImpl: mockFetch,
+    });
+    env = buildBaseEnv({ LUNAR_REMINDER_DO: namespace });
+    const worker = createWorkerHandler();
+
+    // Case 1: Cron scheduled 05:55 VN, actually executes at 06:05 VN (14/01/2026) -> DISPATCHES
+    const c1Scheduled = Date.parse('2026-03-02T05:55:00+07:00');
+    const c1Actual = new Date('2026-03-02T06:05:00+07:00');
+    const r1 = await worker.handleScheduledTick(c1Scheduled, env, c1Actual);
+    assert.equal(r1.dispatched, true);
+    assert.equal(r1.outcome?.deliveryStatus, 'sent');
+    assert.equal(r1.cronScheduledAtUtc, new Date(c1Scheduled).toISOString());
+    assert.equal(r1.vietnamTime, '06:05');
+    assert.equal(telegramCalls, 1);
+
+    // Case 2: Cron scheduled 11:55 VN (28/01/2026), actually executes at 12:05 VN -> BLOCKED (after_send_window)
+    const c2Scheduled = Date.parse('2026-03-16T11:55:00+07:00');
+    const c2Actual = new Date('2026-03-16T12:05:00+07:00');
+    const r2 = await worker.handleScheduledTick(c2Scheduled, env, c2Actual);
+    assert.equal(r2.dispatched, false);
+    assert.equal(r2.scheduleReason, 'after_send_window');
+    assert.equal(telegramCalls, 1);
+
+    // Case 3: Cron scheduled on Lunar Day 14 (2026-04-01T06:00+07:00 = 14/02/2026),
+    // actually executes next day (2026-04-02T06:05+07:00 = 15/02/2026) -> BLOCKED (no backfill!)
+    const c3Scheduled = Date.parse('2026-04-01T06:00:00+07:00');
+    const c3Actual = new Date('2026-04-02T06:05:00+07:00');
+    const r3 = await worker.handleScheduledTick(c3Scheduled, env, c3Actual);
+    assert.equal(r3.dispatched, false);
+    assert.equal(r3.scheduleReason, 'not_reminder_day');
+    assert.equal(r3.vietnamDateIso, '2026-04-02');
+    assert.equal(telegramCalls, 1);
+
+    // Case 4: Retry scheduled inside window (11:58), then due after window closes (12:05) -> EXPIRED, 0 send
+    nextResponse = () =>
+      new Response(JSON.stringify({ ok: false, error_code: 429, parameters: { retry_after: 120 } }), {
+        status: 429,
+      });
+    const coordinator = new LunarReminderCoordinator({ storage }, env, {
+      fetchImpl: mockFetch,
+    });
+    const config = parseWorkerConfig(env);
+    const eventApr1 = evaluateLunarReminderSchedule(
+      new Date('2026-04-01T11:56:00+07:00'),
+      config
+    ).event!;
+    const retryAttempt1 = await coordinator.dispatchLunarEvent(
+      eventApr1,
+      new Date('2026-04-01T11:56:00+07:00')
+    );
+    assert.equal(retryAttempt1.deliveryStatus, 'retry_pending');
+    assert.equal(telegramCalls, 2);
+
+    // Now window closes at 12:00:59; delayed retry arrives at 12:05:00 -> EXPIRED, 0 extra Telegram calls
+    nextResponse = () =>
+      new Response(JSON.stringify({ ok: true, result: { message_id: 9999 } }), { status: 200 });
+    const retryAfterClose = await coordinator.dispatchLunarEvent(
+      eventApr1,
+      new Date('2026-04-01T12:05:00+07:00')
+    );
+    assert.equal(retryAfterClose.deliveryStatus, 'expired');
+    assert.equal(retryAfterClose.claimReason, 'expired');
+    assert.equal(telegramCalls, 2, 'Retry after window close must NOT call Telegram');
+
+    // Case 4b: 429 near window end where nextRetryAt itself exceeds windowExpiresAt -> immediately EXPIRED
+    nextResponse = () =>
+      new Response(JSON.stringify({ ok: false, error_code: 429, parameters: { retry_after: 600 } }), {
+        status: 429,
+      });
+    const eventApr15 = evaluateLunarReminderSchedule(
+      new Date('2026-04-15T11:58:00+07:00'), // 28/02/2026 lunar
+      config
+    ).event!;
+    const nearEnd429 = await coordinator.dispatchLunarEvent(
+      eventApr15,
+      new Date('2026-04-15T11:58:00+07:00')
+    );
+    assert.equal(nearEnd429.deliveryStatus, 'expired');
+    assert.equal(telegramCalls, 3);
+
+    // Case 5: UTC date differs from Vietnam UTC+7 business date
+    // 2026-04-29T23:05:00Z === 2026-04-30 06:05+07:00 (14/03/2026 lunar -> DISPATCHES)
+    nextResponse = () =>
+      new Response(JSON.stringify({ ok: true, result: { message_id: 2026 } }), { status: 200 });
+    const utcPrevDay = new Date('2026-04-29T23:05:00.000Z');
+    const r5a = await worker.handleScheduledTick(utcPrevDay.getTime(), env, utcPrevDay);
+    assert.equal(r5a.vietnamDateIso, '2026-04-30');
+    assert.equal(r5a.vietnamTime, '06:05');
+    assert.equal(r5a.dispatched, true);
+    assert.equal(r5a.outcome?.deliveryStatus, 'sent');
+    assert.equal(telegramCalls, 4);
+
+    // 2026-04-30T17:05:00Z === 2026-05-01 00:05+07:00 (15/03/2026 lunar -> NOT reminder day)
+    const utcNextVnDay = new Date('2026-04-30T17:05:00.000Z');
+    const r5b = await worker.handleScheduledTick(utcNextVnDay.getTime(), env, utcNextVnDay);
+    assert.equal(r5b.vietnamDateIso, '2026-05-01');
+    assert.equal(r5b.dispatched, false);
+    assert.equal(r5b.scheduleReason, 'not_reminder_day');
+    assert.equal(telegramCalls, 4);
+
+    // Case 6: Pre-send actual-time re-check inside DO when clock advances past window between claim & network send
+    let clockStep = 0;
+    const advancingCoordinator = new LunarReminderCoordinator({ storage }, env, {
+      fetchImpl: mockFetch,
+      nowProvider: () => {
+        clockStep += 1;
+        // 1st call (claim) is 12:00:58+07:00 (valid); 2nd call (pre-send recheck) is 12:01:02+07:00 (expired!)
+        return clockStep === 1
+          ? new Date('2026-05-14T12:00:58+07:00')
+          : new Date('2026-05-14T12:01:02+07:00');
+      },
+    });
+    const eventMay14 = evaluateLunarReminderSchedule(
+      new Date('2026-05-14T12:00:00+07:00'), // 28/03/2026 lunar
+      config
+    ).event!;
+    const preSendExp = await advancingCoordinator.dispatchLunarEvent(eventMay14);
+    assert.equal(preSendExp.deliveryStatus, 'expired');
+    assert.equal(preSendExp.errorCode, 'PRE_SEND_WINDOW_EXPIRED');
+    assert.equal(telegramCalls, 4, 'Pre-send window check must abort before Telegram network call');
+  } finally {
+    storage.close();
+  }
+});
+
+// ============================================================================
+// 6. PHASE 2 FINAL ACCEPTANCE — P0.3 OPERATIONAL VISIBILITY (/admin/status)
+// ============================================================================
+
+test('P0.3 Operational Visibility: HMAC-protected POST /admin/status reports sanitized states without leaking secrets or retrying delivery_unknown', async () => {
+  const storage = new NodeSqliteDurableStorage(':memory:');
+  try {
+    let telegramCalls = 0;
+    let mode: 'ok' | '429' | '502' | '403' = 'ok';
+
+    const mockFetch = buildMockTelegramFetch(() => {
+      telegramCalls += 1;
+      if (mode === 'ok') {
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 8801 } }), {
+          status: 200,
+        });
+      }
+      if (mode === '429') {
+        return new Response(
+          JSON.stringify({ ok: false, error_code: 429, parameters: { retry_after: 180 } }),
+          { status: 429 }
+        );
+      }
+      if (mode === '502') {
+        return new Response('Bad Gateway', { status: 502 });
+      }
+      return new Response('Forbidden', { status: 403 });
+    });
+
+    let env!: WorkerEnv;
+    const { namespace } = createTestDoBinding(storage, () => env, { fetchImpl: mockFetch });
+    env = buildBaseEnv({ LUNAR_REMINDER_DO: namespace });
+    const fixedNow = new Date('2026-06-01T08:00:00+07:00');
+    const nowSec = Math.floor(fixedNow.getTime() / 1000);
+    const worker = createWorkerHandler({ nowProvider: () => fixedNow });
+    const coordinator = new LunarReminderCoordinator({ storage }, env, { fetchImpl: mockFetch });
+    const config = parseWorkerConfig(env);
+
+    // Seed all 5 operational statuses: sent, retry_pending, delivery_unknown, failed, expired
+    mode = 'ok';
+    await coordinator.dispatchLunarEvent(
+      evaluateLunarReminderSchedule(new Date('2026-03-02T06:00:00+07:00'), config).event!,
+      new Date('2026-03-02T06:00:00+07:00')
+    );
+
+    mode = '429';
+    await coordinator.dispatchLunarEvent(
+      evaluateLunarReminderSchedule(new Date('2026-03-16T06:00:00+07:00'), config).event!,
+      new Date('2026-03-16T06:00:00+07:00')
+    );
+
+    mode = '502';
+    await coordinator.dispatchLunarEvent(
+      evaluateLunarReminderSchedule(new Date('2026-04-01T06:00:00+07:00'), config).event!,
+      new Date('2026-04-01T06:00:00+07:00')
+    );
+
+    mode = '403';
+    await coordinator.dispatchLunarEvent(
+      evaluateLunarReminderSchedule(new Date('2026-04-15T06:00:00+07:00'), config).event!,
+      new Date('2026-04-15T06:00:00+07:00')
+    );
+
+    // Expired directly (dispatched past window)
+    await coordinator.dispatchLunarEvent(
+      evaluateLunarReminderSchedule(new Date('2026-04-30T06:00:00+07:00'), config).event!,
+      new Date('2026-04-30T12:30:00+07:00')
+    );
+
+    const callsBeforeStatusCheck = telegramCalls;
+    assert.equal(callsBeforeStatusCheck, 4);
+
+    // Public /health must NOT expose delivery counts or rows
+    const healthRes = await worker.fetch(new Request('https://tbhgn-notifier.example/health'), env);
+    const healthJson = (await healthRes.json()) as Record<string, unknown>;
+    assert.equal('deliveries' in healthJson, false);
+    assert.equal('counts' in healthJson, false);
+
+    // Unauthenticated /admin/status -> 401
+    const unauthStatus = await worker.fetch(
+      new Request('https://tbhgn-notifier.example/admin/status', { method: 'POST', body: '{}' }),
+      env
+    );
+    assert.equal(unauthStatus.status, 401);
+
+    // Valid HMAC POST /admin/status -> 200 with all 5 statuses, attempts, updatedAt, sanitized error codes
+    const statusReq = await buildSignedAdminRequest({
+      pathname: '/admin/status',
+      bodyObj: { limit: 10 },
+      secret: FAKE_HMAC_SECRET,
+      timestampSeconds: nowSec,
+      nonce: 'nonce_admin_status_check_01',
+    });
+    const statusRes = await worker.fetch(statusReq, env);
+    assert.equal(statusRes.status, 200);
+    const rawText = await statusRes.text();
+
+    // Must NEVER leak secrets, chatId, deliveryKey, destinationKey, or signatures
+    assert.ok(!rawText.includes(FAKE_BOT_TOKEN));
+    assert.ok(!rawText.includes(FAKE_CHAT_ID));
+    assert.ok(!rawText.includes(FAKE_HMAC_SECRET));
+    assert.ok(!rawText.includes('destinationKey'));
+    assert.ok(!rawText.includes('deliveryKey'));
+
+    const parsed = JSON.parse(rawText) as {
+      ok: boolean;
+      mode: string;
+      statusReport: {
+        counts: Record<string, number>;
+        deliveries: Array<{
+          eventId: string;
+          status: string;
+          attempts: number;
+          updatedAt: string;
+          lastErrorCode: string | null;
+        }>;
+      };
+    };
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.mode, 'admin_status');
+    assert.equal(parsed.statusReport.counts.sent, 1);
+    assert.equal(parsed.statusReport.counts.retry_pending, 1);
+    assert.equal(parsed.statusReport.counts.delivery_unknown, 1);
+    assert.equal(parsed.statusReport.counts.failed, 1);
+    assert.equal(parsed.statusReport.counts.expired, 1);
+    assert.equal(parsed.statusReport.deliveries.length, 5);
+
+    for (const item of parsed.statusReport.deliveries) {
+      assert.equal(typeof item.attempts, 'number');
+      assert.ok(Date.parse(item.updatedAt) > 0);
+    }
+
+    // Filter by status = delivery_unknown
+    const unknownReq = await buildSignedAdminRequest({
+      pathname: '/admin/status',
+      bodyObj: { status: 'delivery_unknown' },
+      secret: FAKE_HMAC_SECRET,
+      timestampSeconds: nowSec,
+      nonce: 'nonce_admin_status_unknown_02',
+    });
+    const unknownRes = await worker.fetch(unknownReq, env);
+    assert.equal(unknownRes.status, 200);
+    const unknownJson = (await unknownRes.json()) as {
+      statusReport: { deliveries: Array<{ status: string; lastErrorCode: string }> };
+    };
+    assert.equal(unknownJson.statusReport.deliveries.length, 1);
+    assert.equal(unknownJson.statusReport.deliveries[0].status, 'delivery_unknown');
+    assert.equal(unknownJson.statusReport.deliveries[0].lastErrorCode, 'TELEGRAM_HTTP_502_UNKNOWN');
+
+    // Status checks NEVER trigger retries or Telegram calls
+    assert.equal(telegramCalls, callsBeforeStatusCheck);
+  } finally {
+    storage.close();
+  }
 });

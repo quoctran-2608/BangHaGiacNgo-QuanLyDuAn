@@ -30,6 +30,7 @@ import {
   type LunarReminderEventPayload,
 } from './scheduler.js';
 import {
+  sanitizeOperationalErrorCode,
   sendTelegramReminder,
   type TelegramSendResult,
 } from './adapters/telegram.js';
@@ -87,10 +88,47 @@ export interface ClaimEventResult {
     | 'delivery_unknown_manual_check'
     | 'terminal_failed'
     | 'expired'
+    | 'before_scheduled_time'
     | 'retry_backoff_active'
     | 'max_attempts_reached';
   record: DeliveryRecord;
 }
+
+export interface SanitizedDeliveryStatusItem {
+  eventId: string;
+  channel: string;
+  lunarYear: number;
+  lunarMonth: number;
+  lunarDay: number;
+  isLeapMonth: boolean;
+  status: DeliveryStatus;
+  attempts: number;
+  scheduledAt: string;
+  windowExpiresAt: string;
+  sentAt: string | null;
+  nextRetryAt: string | null;
+  telegramMessageId: number | null;
+  lastErrorCode: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OperationalStatusReport {
+  checkedAtUtc: string;
+  totalMatching: number;
+  counts: Record<DeliveryStatus, number>;
+  deliveries: SanitizedDeliveryStatusItem[];
+}
+
+export const ALL_DELIVERY_STATUSES: readonly DeliveryStatus[] = [
+  'pending',
+  'sending',
+  'sent',
+  'retry_pending',
+  'delivery_unknown',
+  'failed',
+  'expired',
+] as const;
 
 export const DEFAULT_MAX_DELIVERY_ATTEMPTS = 3;
 export const DEFAULT_SENDING_LEASE_MS = 30_000;
@@ -572,6 +610,142 @@ export class LunarDeliveryRepository {
   }
 
   /**
+   * Marks an active `sending` claim as `expired` if the live clock crossed `windowExpiresAt`
+   * between atomic claim and the outbound Telegram network call.
+   */
+  markClaimExpiredBeforeSend(
+    deliveryKey: string,
+    now: Date,
+    errorCode = 'PRE_SEND_WINDOW_EXPIRED'
+  ): DeliveryRecord {
+    this.ensureSchema();
+    const nowIso = now.toISOString();
+    return this.runInTransaction(() => {
+      this.storage.sql.exec(
+        `UPDATE lunar_deliveries
+         SET status = ?, next_retry_at = NULL, sending_lease_until = NULL,
+             last_error_code = ?, updated_at = ?
+         WHERE delivery_key = ? AND status = 'sending'`,
+        'expired',
+        errorCode,
+        nowIso,
+        deliveryKey
+      );
+      return this.getRecord(deliveryKey)!;
+    });
+  }
+
+  /**
+   * Strictly read-only operational query for HMAC-authenticated admin status checks.
+   * Never mutates records, never retries `delivery_unknown`, and never exposes
+   * `delivery_key`, `destination_key`, chat IDs, tokens, or secrets.
+   */
+  getOperationalStatus(params: {
+    now: Date;
+    eventId?: string;
+    status?: DeliveryStatus;
+    limit?: number;
+    secretsToRedact?: Array<string | undefined>;
+  }): OperationalStatusReport {
+    this.ensureSchema();
+    const limit = Math.min(50, Math.max(1, Math.floor(params.limit ?? 10)));
+    const secrets = params.secretsToRedact ?? [];
+
+    const countRows = this.storage.sql
+      .exec<{ status: string; cnt: number }>(
+        `SELECT status, COUNT(*) AS cnt FROM lunar_deliveries GROUP BY status`
+      )
+      .toArray();
+
+    const counts: Record<DeliveryStatus, number> = {
+      pending: 0,
+      sending: 0,
+      sent: 0,
+      retry_pending: 0,
+      delivery_unknown: 0,
+      failed: 0,
+      expired: 0,
+    };
+    for (const row of countRows) {
+      if (row.status in counts) {
+        counts[row.status as DeliveryStatus] = Number(row.cnt ?? 0);
+      }
+    }
+
+    let rows: RawDeliveryRow[];
+    if (params.eventId && params.status) {
+      rows = this.storage.sql
+        .exec<RawDeliveryRow>(
+          `SELECT * FROM lunar_deliveries
+           WHERE event_id = ? AND status = ?
+           ORDER BY updated_at DESC
+           LIMIT ?`,
+          params.eventId,
+          params.status,
+          limit
+        )
+        .toArray();
+    } else if (params.eventId) {
+      rows = this.storage.sql
+        .exec<RawDeliveryRow>(
+          `SELECT * FROM lunar_deliveries
+           WHERE event_id = ?
+           ORDER BY updated_at DESC
+           LIMIT ?`,
+          params.eventId,
+          limit
+        )
+        .toArray();
+    } else if (params.status) {
+      rows = this.storage.sql
+        .exec<RawDeliveryRow>(
+          `SELECT * FROM lunar_deliveries
+           WHERE status = ?
+           ORDER BY updated_at DESC
+           LIMIT ?`,
+          params.status,
+          limit
+        )
+        .toArray();
+    } else {
+      rows = this.storage.sql
+        .exec<RawDeliveryRow>(
+          `SELECT * FROM lunar_deliveries
+           ORDER BY updated_at DESC
+           LIMIT ?`,
+          limit
+        )
+        .toArray();
+    }
+
+    const deliveries: SanitizedDeliveryStatusItem[] = rows.map((row) => ({
+      eventId: row.event_id,
+      channel: row.channel,
+      lunarYear: row.lunar_year,
+      lunarMonth: row.lunar_month,
+      lunarDay: row.lunar_day,
+      isLeapMonth: row.is_leap_month === 1,
+      status: row.status as DeliveryStatus,
+      attempts: row.attempts,
+      scheduledAt: row.scheduled_at,
+      windowExpiresAt: row.window_expires_at,
+      sentAt: row.sent_at,
+      nextRetryAt: row.next_retry_at,
+      telegramMessageId: row.telegram_message_id,
+      lastErrorCode: sanitizeOperationalErrorCode(row.last_error_code, secrets),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+
+    return {
+      checkedAtUtc: params.now.toISOString(),
+      totalMatching: deliveries.length,
+      counts,
+      deliveries,
+    };
+  }
+
+  /**
    * Retention policy: prunes delivery records strictly older than `retentionDays`
    * (default 400 days — more than 1 full lunar year + leap month — so `sent`
    * markers are never evicted prematurely).
@@ -629,10 +803,28 @@ export class LunarReminderCoordinator {
     nowOverride?: Date
   ): Promise<DispatchLunarOutcome> {
     const config = parseWorkerConfig(this.env);
-    const now = nowOverride ?? (this.deps.nowProvider ? this.deps.nowProvider() : new Date());
+    const getActualNow = () =>
+      nowOverride ?? (this.deps.nowProvider ? this.deps.nowProvider() : new Date());
+    const now = getActualNow();
     const botToken = (this.env.TELEGRAM_BOT_TOKEN ?? '').trim();
     const chatId = (this.env.TELEGRAM_CHAT_ID ?? '').trim();
     const threadId = (this.env.TELEGRAM_THREAD_ID ?? '').trim() || undefined;
+
+    // Actual-time guard: never send before the event's scheduled start time
+    const scheduledMs = Date.parse(event.scheduledAt);
+    if (Number.isFinite(scheduledMs) && now.getTime() < scheduledMs) {
+      return {
+        ok: false,
+        action: 'skipped',
+        claimReason: 'before_scheduled_time',
+        eventId: event.eventId,
+        deliveryStatus: 'pending',
+        attempts: 0,
+        telegramMessageId: null,
+        errorCode: 'BEFORE_SCHEDULED_TIME',
+        nextRetryAt: null,
+      };
+    }
 
     const destinationKey = await computeDestinationKey(
       'telegram',
@@ -673,8 +865,34 @@ export class LunarReminderCoordinator {
         deliveryStatus: claim.record.status,
         attempts: claim.record.attempts,
         telegramMessageId: claim.record.telegramMessageId,
-        errorCode: claim.record.lastErrorCode,
+        errorCode: sanitizeOperationalErrorCode(claim.record.lastErrorCode, [
+          botToken,
+          chatId,
+          this.env.ADMIN_HMAC_SECRET,
+        ]),
         nextRetryAt: claim.record.nextRetryAt,
+      };
+    }
+
+    // Re-check actual time right before network send to guarantee no send after window closure
+    const preSendNow = getActualNow();
+    const windowExpiresMs = Date.parse(event.windowExpiresAt);
+    if (Number.isFinite(windowExpiresMs) && preSendNow.getTime() > windowExpiresMs) {
+      const expiredRec = this.repo.markClaimExpiredBeforeSend(
+        deliveryKey,
+        preSendNow,
+        'PRE_SEND_WINDOW_EXPIRED'
+      );
+      return {
+        ok: false,
+        action: 'expired',
+        claimReason: 'expired',
+        eventId: event.eventId,
+        deliveryStatus: expiredRec.status,
+        attempts: expiredRec.attempts,
+        telegramMessageId: expiredRec.telegramMessageId,
+        errorCode: expiredRec.lastErrorCode,
+        nextRetryAt: expiredRec.nextRetryAt,
       };
     }
 
@@ -692,7 +910,7 @@ export class LunarReminderCoordinator {
     });
 
     // Step 3: Persist final/retry outcome atomically in SQLite
-    const finishedAt = this.deps.nowProvider ? this.deps.nowProvider() : now;
+    const finishedAt = getActualNow();
     const finalRecord = this.repo.recordDeliveryOutcome({
       deliveryKey,
       result: sendResult,
@@ -719,7 +937,11 @@ export class LunarReminderCoordinator {
       deliveryStatus: finalRecord.status,
       attempts: finalRecord.attempts,
       telegramMessageId: finalRecord.telegramMessageId,
-      errorCode: finalRecord.lastErrorCode,
+      errorCode: sanitizeOperationalErrorCode(finalRecord.lastErrorCode, [
+        botToken,
+        chatId,
+        this.env.ADMIN_HMAC_SECRET,
+      ]),
       nextRetryAt: finalRecord.nextRetryAt,
     };
   }
@@ -762,6 +984,34 @@ export class LunarReminderCoordinator {
         body.expiresAtMs
       );
       return Response.json({ ok: true, fresh }, { status: 200 });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/internal/status') {
+      const body = (await request.json()) as {
+        eventId?: string;
+        status?: DeliveryStatus;
+        limit?: number;
+        nowIso?: string;
+      };
+      const now = body.nowIso
+        ? new Date(body.nowIso)
+        : this.deps.nowProvider
+        ? this.deps.nowProvider()
+        : new Date();
+
+      const report = this.repo.getOperationalStatus({
+        now,
+        eventId: body.eventId,
+        status: body.status,
+        limit: body.limit,
+        secretsToRedact: [
+          this.env.TELEGRAM_BOT_TOKEN,
+          this.env.TELEGRAM_CHAT_ID,
+          this.env.TELEGRAM_THREAD_ID,
+          this.env.ADMIN_HMAC_SECRET,
+        ],
+      });
+      return Response.json(report, { status: 200 });
     }
 
     return Response.json({ ok: false, errorCode: 'NOT_FOUND' }, { status: 404 });
