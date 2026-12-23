@@ -1,0 +1,47 @@
+# TBHGN Notifier Cloudflare Worker — Phase 2 (Lunar Reminder Service)
+# Separate Worker isolated from `zoom-su-phu-giang`.
+#
+# NEVER commit real tokens, chat IDs, or HMAC secrets into this file.
+# Set secrets via `wrangler secret put`:
+#   wrangler secret put TELEGRAM_BOT_TOKEN
+#   wrangler secret put TELEGRAM_CHAT_ID
+#   wrangler secret put TELEGRAM_THREAD_ID   # optional (Forum Topic ID)
+#   wrangler secret put ADMIN_HMAC_SECRET    # optional (for HMAC-protected admin endpoints)
+
+name = "tbhgn-notifier-worker"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+workers_dev = true
+
+[triggers]
+# Runs every 5 minutes (UTC); business logic evaluates Asia/Ho_Chi_Minh (UTC+7).
+crons = ["*/5 * * * *"]
+
+[durable_objects]
+bindings = [
+  { name = "LUNAR_REMINDER_DO", class_name = "LunarReminderCoordinator" }
+]
+
+[[migrations]]
+tag = "v1"
+# SQLite-backed Durable Object (supported on Cloudflare Workers Free Plan limits)
+new_sqlite_classes = ["LunarReminderCoordinator"]
+
+[vars]
+SERVICE_NAME = "tbhgn-notifier-worker"
+SERVICE_VERSION = "2.0.0-phase2"
+
+# Feature flag disabled by default so newly deployed Workers never send unexpectedly
+LUNAR_REMINDER_ENABLED = "false"
+LUNAR_REMINDER_HOUR = "6"
+LUNAR_REMINDER_MINUTE = "0"
+LUNAR_REMINDER_WINDOW_END_HOUR = "12"
+LUNAR_REMINDER_WINDOW_END_MINUTE = "0"
+LUNAR_REMINDER_INCLUDE_LEAP_MONTHS = "true"
+LUNAR_REMINDER_RETENTION_DAYS = "400"
+
+# Valid root URL of TBHGN App (Calendar route has no direct URL deep link in Phase 1/2)
+TBHGN_APP_URL = "https://duan.banghadengiacngo.io.vn"
+
+# Admin HMAC test-send endpoint stays disabled by default even when ADMIN_HMAC_SECRET is set
+ADMIN_TEST_SEND_ENABLED = "false"

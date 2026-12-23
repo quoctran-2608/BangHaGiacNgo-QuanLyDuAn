@@ -7,11 +7,18 @@
  * Attribution & Algorithm Source:
  * - Astronomical lunisolar calendar algorithm for Vietnam (UTC+7, meridian 105°E)
  *   adapted from Dr. Hồ Ngọc Đức's Vietnamese Lunar Calendar algorithm (2004,
- *   https://www.informatik.uni-leipzig.de/~duc/amlich/), which is based on
- *   Jean Meeus, "Astronomical Algorithms" (1998, Willmann-Bell).
- * - Intended for non-commercial community & project management use within TBHGN.
+ *   https://www.informatik.uni-leipzig.de/~duc/amlich/), based on Jean Meeus,
+ *   "Astronomical Algorithms" (1998, Willmann-Bell).
+ * - Usage terms: Used for non-commercial community & project coordination within
+ *   TBHGN with explicit attribution to the original authors.
  *
- * Supported Gregorian & Lunar year range: 1900–2100 (inclusive).
+ * Supported calculation range: 1900–2100 (inclusive).
+ * Verification note: Independent automated fixtures currently verify 48 historical
+ * and future Vietnamese reference milestones across 1985–2035 (including leap months
+ * 2025/2028/2031/2033 and Vietnam UTC+7 vs China UTC+8 divergence dates) plus daily
+ * round-trip consistency across 2025–2028 and 2033–2034. Absolute astronomical
+ * accuracy across every year in 1900–2100 is not claimed without additional
+ * multi-decade Delta-T verification.
  */
 
 export const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh' as const;
