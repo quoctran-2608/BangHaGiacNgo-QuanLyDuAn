@@ -48,7 +48,7 @@ function buildBaseEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
     SERVICE_NAME: 'tbhgn-notifier-worker',
     SERVICE_VERSION: '2.0.0-phase2',
     LUNAR_REMINDER_ENABLED: 'true',
-    LUNAR_REMINDER_HOUR: '6',
+    LUNAR_REMINDER_HOUR: '7',
     LUNAR_REMINDER_MINUTE: '0',
     LUNAR_REMINDER_WINDOW_END_HOUR: '12',
     LUNAR_REMINDER_WINDOW_END_MINUTE: '0',
@@ -82,75 +82,78 @@ test('Scheduler: lunar days 13, 14, 15, 27, 28, 29 eligibility (March 2026 regul
   // Lunar 2026 Month 1 (Bính Ngọ): 1/1 = 2026-02-17
   // -> 13/1 = 2026-03-01, 14/1 = 2026-03-02, 15/1 = 2026-03-03
   // -> 27/1 = 2026-03-15, 28/1 = 2026-03-16, 29/1 = 2026-03-17
-  const d13 = evaluateLunarReminderSchedule(new Date('2026-03-01T06:00:00+07:00'), config);
+  const d13 = evaluateLunarReminderSchedule(new Date('2026-03-01T07:00:00+07:00'), config);
   assert.equal(d13.lunar.day, 13);
   assert.equal(d13.shouldDispatch, false);
   assert.equal(d13.reason, 'not_reminder_day');
 
-  const d14 = evaluateLunarReminderSchedule(new Date('2026-03-02T06:00:00+07:00'), config);
+  const d14 = evaluateLunarReminderSchedule(new Date('2026-03-02T07:00:00+07:00'), config);
   assert.equal(d14.lunar.day, 14);
   assert.equal(d14.shouldDispatch, true);
   assert.equal(d14.reason, 'eligible');
   assert.equal(d14.event?.eventId, 'evt_lunar_2026_01_N_14');
 
-  const d15 = evaluateLunarReminderSchedule(new Date('2026-03-03T06:00:00+07:00'), config);
+  const d15 = evaluateLunarReminderSchedule(new Date('2026-03-03T07:00:00+07:00'), config);
   assert.equal(d15.lunar.day, 15);
   assert.equal(d15.shouldDispatch, false);
   assert.equal(d15.reason, 'not_reminder_day');
 
-  const d27 = evaluateLunarReminderSchedule(new Date('2026-03-15T06:00:00+07:00'), config);
+  const d27 = evaluateLunarReminderSchedule(new Date('2026-03-15T07:00:00+07:00'), config);
   assert.equal(d27.lunar.day, 27);
   assert.equal(d27.shouldDispatch, false);
   assert.equal(d27.reason, 'not_reminder_day');
 
-  const d28 = evaluateLunarReminderSchedule(new Date('2026-03-16T06:00:00+07:00'), config);
+  const d28 = evaluateLunarReminderSchedule(new Date('2026-03-16T07:00:00+07:00'), config);
   assert.equal(d28.lunar.day, 28);
   assert.equal(d28.shouldDispatch, true);
   assert.equal(d28.reason, 'eligible');
   assert.equal(d28.event?.eventId, 'evt_lunar_2026_01_N_28');
 
-  const d29 = evaluateLunarReminderSchedule(new Date('2026-03-17T06:00:00+07:00'), config);
+  const d29 = evaluateLunarReminderSchedule(new Date('2026-03-17T07:00:00+07:00'), config);
   assert.equal(d29.lunar.day, 29);
   assert.equal(d29.shouldDispatch, false);
   assert.equal(d29.reason, 'not_reminder_day');
 });
 
-test('Scheduler: time windows (before 06:00, exact 06:00, delayed cron catch-up, 12:00, after window) & UTC vs UTC+7 crossover', () => {
+test('Scheduler: time windows (before 07:00, exact 07:00, hourly backup cron, 12:00, after window) & UTC vs UTC+7 crossover', () => {
   const config = parseWorkerConfig({ LUNAR_REMINDER_ENABLED: 'true' });
 
   // 2026-03-02 is 14/01/2026 lunar.
-  // 2026-03-01T22:59:00.000Z === 2026-03-02 05:59:00 +07:00 (UTC still previous day, VN is 05:59)
-  const before6 = evaluateLunarReminderSchedule(new Date('2026-03-01T22:59:00.000Z'), config);
-  assert.equal(before6.vietnamDateIso, '2026-03-02');
-  assert.equal(before6.vietnamTime, '05:59');
-  assert.equal(before6.shouldDispatch, false);
-  assert.equal(before6.reason, 'before_scheduled_time');
+  // 2026-03-01T23:59:59.000Z === 2026-03-02 06:59:59 +07:00 (UTC still previous day, VN is 06:59:59)
+  const before7 = evaluateLunarReminderSchedule(new Date('2026-03-01T23:59:59.000Z'), config);
+  assert.equal(before7.vietnamDateIso, '2026-03-02');
+  assert.equal(before7.vietnamTime, '06:59');
+  assert.equal(before7.shouldDispatch, false);
+  assert.equal(before7.reason, 'before_scheduled_time');
 
-  // 2026-03-01T23:00:00.000Z === 2026-03-02 06:00:00 +07:00 (UTC still 2026-03-01, VN is 2026-03-02 06:00!)
-  const exact6 = evaluateLunarReminderSchedule(new Date('2026-03-01T23:00:00.000Z'), config);
-  assert.equal(exact6.vietnamDateIso, '2026-03-02');
-  assert.equal(exact6.vietnamTime, '06:00');
-  assert.equal(exact6.shouldDispatch, true);
-  assert.equal(exact6.event?.eventId, 'evt_lunar_2026_01_N_14');
+  // 2026-03-02T00:00:00.000Z === 2026-03-02 07:00:00 +07:00 (primary UTC 00:00 / VN 07:00 Cron)
+  const exact7 = evaluateLunarReminderSchedule(new Date('2026-03-02T00:00:00.000Z'), config);
+  assert.equal(exact7.vietnamDateIso, '2026-03-02');
+  assert.equal(exact7.vietnamTime, '07:00');
+  assert.equal(exact7.shouldDispatch, true);
+  assert.equal(exact7.event?.eventId, 'evt_lunar_2026_01_N_14');
+  assert.equal(exact7.event?.scheduledAt, '2026-03-02T07:00:00+07:00');
+  assert.equal(exact7.event?.windowExpiresAt, '2026-03-02T12:00:59+07:00');
 
-  // Delayed Cron at 06:27 VN -> still eligible for catch-up inside morning window
-  const delayed = evaluateLunarReminderSchedule(new Date('2026-03-01T23:27:00.000Z'), config);
-  assert.equal(delayed.shouldDispatch, true);
+  // Hourly backup Cron at 08:00 VN (01:00 UTC) -> still eligible for catch-up inside morning window
+  const backup8 = evaluateLunarReminderSchedule(new Date('2026-03-02T01:00:00.000Z'), config);
+  assert.equal(backup8.vietnamTime, '08:00');
+  assert.equal(backup8.shouldDispatch, true);
 
-  // Exact end of window 12:00 VN -> still eligible
+  // Exact end of window 12:00 VN (05:00 UTC) -> still eligible
   const atWindowEnd = evaluateLunarReminderSchedule(new Date('2026-03-02T05:00:00.000Z'), config);
   assert.equal(atWindowEnd.vietnamTime, '12:00');
   assert.equal(atWindowEnd.shouldDispatch, true);
 
-  // After send window 12:01 VN -> blocked
+  // After send window 12:01 VN (05:01 UTC) -> blocked
   const afterWindow = evaluateLunarReminderSchedule(new Date('2026-03-02T05:01:00.000Z'), config);
   assert.equal(afterWindow.vietnamTime, '12:01');
   assert.equal(afterWindow.shouldDispatch, false);
   assert.equal(afterWindow.reason, 'after_send_window');
 
-  // Feature flag disabled -> blocked even on 14th at 06:00 VN
+  // Feature flag disabled -> blocked even on 14th at 07:00 VN
   const disabledConfig = parseWorkerConfig({ LUNAR_REMINDER_ENABLED: 'false' });
-  const disabledEval = evaluateLunarReminderSchedule(new Date('2026-03-01T23:00:00.000Z'), disabledConfig);
+  const disabledEval = evaluateLunarReminderSchedule(new Date('2026-03-02T00:00:00.000Z'), disabledConfig);
   assert.equal(disabledEval.shouldDispatch, false);
   assert.equal(disabledEval.reason, 'disabled');
 });
@@ -161,7 +164,7 @@ test('Scheduler: leap month enabled vs disabled & no backfill next day', () => {
     LUNAR_REMINDER_ENABLED: 'true',
     LUNAR_REMINDER_INCLUDE_LEAP_MONTHS: 'true',
   });
-  const resWithLeap = evaluateLunarReminderSchedule(new Date('2025-08-07T06:05:00+07:00'), withLeap);
+  const resWithLeap = evaluateLunarReminderSchedule(new Date('2025-08-07T07:00:00+07:00'), withLeap);
   assert.equal(resWithLeap.shouldDispatch, true);
   assert.equal(resWithLeap.event?.eventId, 'evt_lunar_2025_06_L_14');
   assert.equal(resWithLeap.event?.isLeapMonth, true);
@@ -175,12 +178,12 @@ test('Scheduler: leap month enabled vs disabled & no backfill next day', () => {
     LUNAR_REMINDER_ENABLED: 'true',
     LUNAR_REMINDER_INCLUDE_LEAP_MONTHS: 'false',
   });
-  const resWithoutLeap = evaluateLunarReminderSchedule(new Date('2025-08-07T06:05:00+07:00'), withoutLeap);
+  const resWithoutLeap = evaluateLunarReminderSchedule(new Date('2025-08-07T07:00:00+07:00'), withoutLeap);
   assert.equal(resWithoutLeap.shouldDispatch, false);
   assert.equal(resWithoutLeap.reason, 'leap_month_excluded');
 
   // Next day (2025-08-08 = 15/06 Nhuận) NEVER backfills missed day 14
-  const nextDay = evaluateLunarReminderSchedule(new Date('2025-08-08T06:00:00+07:00'), withLeap);
+  const nextDay = evaluateLunarReminderSchedule(new Date('2025-08-08T07:00:00+07:00'), withLeap);
   assert.equal(nextDay.shouldDispatch, false);
   assert.equal(nextDay.reason, 'not_reminder_day');
 });
@@ -209,7 +212,7 @@ test('Durable Object (real SQLite): repeated calls, concurrent requests, and con
     env = buildBaseEnv({ LUNAR_REMINDER_DO: namespace });
     const worker = createWorkerHandler();
 
-    const tickTimeMs = Date.parse('2026-03-02T06:00:00+07:00'); // 14/01/2026
+    const tickTimeMs = Date.parse('2026-03-02T07:00:00+07:00'); // 14/01/2026 primary 07:00 VN Cron
     const tickDate = new Date(tickTimeMs);
 
     // Two concurrent Cron invocations at the exact same millisecond
@@ -223,16 +226,14 @@ test('Durable Object (real SQLite): repeated calls, concurrent requests, and con
     assert.equal(outcomes.filter((o) => o?.action === 'sent').length, 1);
     assert.equal(outcomes.filter((o) => o?.claimReason === 'already_in_flight').length, 1);
 
-    // Subsequent repeated Cron invocations later in the same morning (06:05, 06:10, 09:00)
-    const t0605 = new Date('2026-03-02T06:05:00+07:00');
-    const t0900 = new Date('2026-03-02T09:00:00+07:00');
-    const r3 = await worker.handleScheduledTick(t0605.getTime(), env, t0605);
-    const r4 = await worker.handleScheduledTick(t0900.getTime(), env, t0900);
+    // All remaining hourly Cron runs (08:00, 09:00, 10:00, 11:00, 12:00 VN) MUST NOT duplicate-send
+    for (const hour of ['08', '09', '10', '11', '12']) {
+      const t = new Date(`2026-03-02T${hour}:00:00+07:00`);
+      const res = await worker.handleScheduledTick(t.getTime(), env, t);
+      assert.equal(res.outcome?.deliveryStatus, 'sent');
+      assert.equal(res.outcome?.claimReason, 'already_sent');
+    }
     assert.equal(telegramCalls, 1);
-    assert.equal(r3.outcome?.deliveryStatus, 'sent');
-    assert.equal(r3.outcome?.claimReason, 'already_sent');
-    assert.equal(r4.outcome?.deliveryStatus, 'sent');
-    assert.equal(r4.outcome?.claimReason, 'already_sent');
   } finally {
     storage.close();
   }
@@ -259,8 +260,8 @@ test('Durable Object (real on-disk SQLite): state persists across Worker/DO rest
     env1 = buildBaseEnv({ LUNAR_REMINDER_DO: binding1.namespace });
     const worker1 = createWorkerHandler();
 
-    const t0600 = new Date('2026-03-02T06:00:00+07:00');
-    const first = await worker1.handleScheduledTick(t0600.getTime(), env1, t0600);
+    const t0700 = new Date('2026-03-02T07:00:00+07:00');
+    const first = await worker1.handleScheduledTick(t0700.getTime(), env1, t0700);
     assert.equal(first.outcome?.deliveryStatus, 'sent');
     assert.equal(first.outcome?.telegramMessageId, 901);
     assert.equal(telegramCalls, 1);
@@ -278,8 +279,8 @@ test('Durable Object (real on-disk SQLite): state persists across Worker/DO rest
     env2 = buildBaseEnv({ LUNAR_REMINDER_DO: binding2.namespace });
     const worker2 = createWorkerHandler();
 
-    const t0610 = new Date('2026-03-02T06:10:00+07:00');
-    const afterRestart = await worker2.handleScheduledTick(t0610.getTime(), env2, t0610);
+    const t0800 = new Date('2026-03-02T08:00:00+07:00');
+    const afterRestart = await worker2.handleScheduledTick(t0800.getTime(), env2, t0800);
     assert.equal(afterRestart.outcome?.deliveryStatus, 'sent');
     assert.equal(afterRestart.outcome?.claimReason, 'already_sent');
     assert.equal(telegramCalls, 1, 'Restarted Worker must NOT resend already-sent event');
@@ -292,8 +293,8 @@ test('Durable Object (real on-disk SQLite): state persists across Worker/DO rest
       LUNAR_REMINDER_DO: binding3.namespace,
       TELEGRAM_CHAT_ID: '-1001112223334',
     });
-    const t0615 = new Date('2026-03-02T06:15:00+07:00');
-    const otherDest = await worker2.handleScheduledTick(t0615.getTime(), env3, t0615);
+    const t0900 = new Date('2026-03-02T09:00:00+07:00');
+    const otherDest = await worker2.handleScheduledTick(t0900.getTime(), env3, t0900);
     assert.equal(otherDest.outcome?.deliveryStatus, 'sent');
     assert.equal(telegramCalls, 2);
 
@@ -308,14 +309,14 @@ test('Durable Object (real SQLite): crash after claim & crash after Telegram 200
   try {
     const repo = new LunarDeliveryRepository(storage);
     const config = parseWorkerConfig({ LUNAR_REMINDER_ENABLED: 'true' });
-    const evalRes = evaluateLunarReminderSchedule(new Date('2026-03-02T06:00:00+07:00'), config);
+    const evalRes = evaluateLunarReminderSchedule(new Date('2026-03-02T07:00:00+07:00'), config);
     const event = evalRes.event as LunarReminderEventPayload;
     const destKey = await computeDestinationKey('telegram', FAKE_CHAT_ID);
     const deliveryKey = buildDeliveryKey(event.eventId, 'telegram', destKey);
 
     // Step 1: Claim succeeds (`status = 'sending'`) -> simulate crash before recordDeliveryOutcome
     // (covers both crash right after claim and crash right after Telegram 200 before DO writes `sent`)
-    const t0 = new Date('2026-03-02T06:00:00+07:00');
+    const t0 = new Date('2026-03-02T07:00:00+07:00');
     const claim1 = repo.claimEventForDelivery({
       deliveryKey,
       event,
@@ -396,12 +397,12 @@ test('Durable Object (real SQLite): bounded retries (429), expired events, deliv
 
     const config = parseWorkerConfig(env);
     const event = evaluateLunarReminderSchedule(
-      new Date('2026-03-02T06:00:00+07:00'),
+      new Date('2026-03-02T07:00:00+07:00'),
       config
     ).event!;
 
-    // Attempt 1 -> 429 retry_after=120s -> retry_pending
-    const a1 = await coordinator.dispatchLunarEvent(event, new Date('2026-03-02T06:00:00+07:00'));
+    // Attempt 1 at 07:00 -> 429 retry_after=120s -> retry_pending
+    const a1 = await coordinator.dispatchLunarEvent(event, new Date('2026-03-02T07:00:00+07:00'));
     assert.equal(a1.deliveryStatus, 'retry_pending');
     assert.equal(a1.attempts, 1);
     assert.equal(a1.errorCode, 'TELEGRAM_RATE_LIMITED_429');
@@ -410,31 +411,31 @@ test('Durable Object (real SQLite): bounded retries (429), expired events, deliv
     // 60s later -> still inside 120s backoff -> skipped
     const duringBackoff = await coordinator.dispatchLunarEvent(
       event,
-      new Date('2026-03-02T06:01:00+07:00')
+      new Date('2026-03-02T07:01:00+07:00')
     );
     assert.equal(duringBackoff.claimReason, 'retry_backoff_active');
     assert.equal(telegramCalls, 1);
 
-    // Attempt 2 at +125s -> 429 -> retry_pending (backoff 300s)
-    const a2 = await coordinator.dispatchLunarEvent(event, new Date('2026-03-02T06:02:05+07:00'));
+    // Attempt 2 on next hourly Cron at 08:00 -> 429 -> retry_pending (backoff 300s)
+    const a2 = await coordinator.dispatchLunarEvent(event, new Date('2026-03-02T08:00:00+07:00'));
     assert.equal(a2.deliveryStatus, 'retry_pending');
     assert.equal(a2.attempts, 2);
     assert.equal(telegramCalls, 2);
 
-    // Attempt 3 at +10m -> 429 -> hits maxAttempts=3 -> terminal `failed`
-    const a3 = await coordinator.dispatchLunarEvent(event, new Date('2026-03-02T06:10:00+07:00'));
+    // Attempt 3 on next hourly Cron at 09:00 -> 429 -> hits maxAttempts=3 -> terminal `failed`
+    const a3 = await coordinator.dispatchLunarEvent(event, new Date('2026-03-02T09:00:00+07:00'));
     assert.equal(a3.deliveryStatus, 'failed');
     assert.equal(a3.attempts, 3);
     assert.equal(telegramCalls, 3);
 
-    // Attempt 4 -> terminal failed -> NEVER sends again
-    const a4 = await coordinator.dispatchLunarEvent(event, new Date('2026-03-02T07:00:00+07:00'));
+    // Attempt 4 at 10:00 -> terminal failed -> NEVER sends again
+    const a4 = await coordinator.dispatchLunarEvent(event, new Date('2026-03-02T10:00:00+07:00'));
     assert.equal(a4.claimReason, 'terminal_failed');
     assert.equal(telegramCalls, 3);
 
     // Expired event (past windowExpiresAt 12:00:59+07:00) -> marked expired, 0 Telegram calls
     const event28 = evaluateLunarReminderSchedule(
-      new Date('2026-03-16T06:00:00+07:00'),
+      new Date('2026-03-16T07:00:00+07:00'),
       config
     ).event!;
     const expOutcome = await coordinator.dispatchLunarEvent(
@@ -478,20 +479,19 @@ test('Durable Object (real SQLite): Telegram timeout and HTTP 5xx transition to 
     env = buildBaseEnv({ LUNAR_REMINDER_DO: namespace });
     const worker = createWorkerHandler();
 
-    const t0600 = new Date('2026-03-02T06:00:00+07:00');
-    const first = await worker.handleScheduledTick(t0600.getTime(), env, t0600);
+    const t0700 = new Date('2026-03-02T07:00:00+07:00');
+    const first = await worker.handleScheduledTick(t0700.getTime(), env, t0700);
     assert.equal(first.outcome?.deliveryStatus, 'delivery_unknown');
     assert.equal(first.outcome?.errorCode, 'TELEGRAM_TIMEOUT_UNKNOWN');
     assert.equal(telegramCalls, 1);
 
-    // Subsequent Cron invocations (06:05, 06:30) MUST NOT blindly retry
-    const t0605 = new Date('2026-03-02T06:05:00+07:00');
-    const t0630 = new Date('2026-03-02T06:30:00+07:00');
-    const second = await worker.handleScheduledTick(t0605.getTime(), env, t0605);
-    const third = await worker.handleScheduledTick(t0630.getTime(), env, t0630);
-    assert.equal(second.outcome?.deliveryStatus, 'delivery_unknown');
-    assert.equal(second.outcome?.claimReason, 'delivery_unknown_manual_check');
-    assert.equal(third.outcome?.deliveryStatus, 'delivery_unknown');
+    // Subsequent hourly Cron invocations (08:00, 09:00, 10:00, 11:00, 12:00) MUST NOT blindly retry
+    for (const hour of ['08', '09', '10', '11', '12']) {
+      const t = new Date(`2026-03-02T${hour}:00:00+07:00`);
+      const next = await worker.handleScheduledTick(t.getTime(), env, t);
+      assert.equal(next.outcome?.deliveryStatus, 'delivery_unknown');
+      assert.equal(next.outcome?.claimReason, 'delivery_unknown_manual_check');
+    }
     assert.equal(telegramCalls, 1, 'delivery_unknown must never be unconditionally retried');
 
     // HTTP 500/502/504 on another lunar reminder day -> delivery_unknown, NEVER auto-retried
@@ -506,8 +506,8 @@ test('Durable Object (real SQLite): Telegram timeout and HTTP 5xx transition to 
     const binding5xx = createTestDoBinding(storage, () => env5xx, { fetchImpl: fetch502 });
     env5xx = buildBaseEnv({ LUNAR_REMINDER_DO: binding5xx.namespace });
 
-    const t28a = new Date('2026-03-16T06:00:00+07:00');
-    const t28b = new Date('2026-03-16T06:10:00+07:00');
+    const t28a = new Date('2026-03-16T07:00:00+07:00');
+    const t28b = new Date('2026-03-16T08:00:00+07:00');
     const res502a = await worker.handleScheduledTick(t28a.getTime(), env5xx, t28a);
     const res502b = await worker.handleScheduledTick(t28b.getTime(), env5xx, t28b);
     assert.equal(res502a.outcome?.deliveryStatus, 'delivery_unknown');
@@ -674,8 +674,8 @@ async function buildSignedAdminRequest(params: {
   });
 }
 
-test('Security: /health & /preview never leak secrets, no public send endpoint, HMAC rejects bad sig / stale ts / nonce replay / chatId override', async () => {
-  const fixedNow = new Date('2026-03-02T06:00:00+07:00');
+test('Security: /health & /preview never leak secrets, report 07:00-12:00 window, no public send endpoint, HMAC rejects bad sig / stale ts / nonce replay / chatId override', async () => {
+  const fixedNow = new Date('2026-03-02T07:00:00+07:00');
   const nowSec = Math.floor(fixedNow.getTime() / 1000);
   let telegramCalls = 0;
 
@@ -692,7 +692,7 @@ test('Security: /health & /preview never leak secrets, no public send endpoint, 
     fetchImpl: mockFetch,
   });
 
-  // 1. GET /health exposes strictly minimal metadata, zero secrets
+  // 1. GET /health exposes strictly minimal metadata, zero secrets, and 07:00-12:00 window
   const healthRes = await worker.fetch(new Request('https://tbhgn-notifier.example/health'), env);
   assert.equal(healthRes.status, 200);
   const healthText = await healthRes.text();
@@ -704,8 +704,9 @@ test('Security: /health & /preview never leak secrets, no public send endpoint, 
   assert.equal(healthJson.ok, true);
   assert.equal(healthJson.service, 'tbhgn-notifier-worker');
   assert.equal(healthJson.schedulerConfigured, true);
+  assert.equal(healthJson.scheduleWindowVN, '07:00-12:00');
 
-  // 2. GET /preview works read-only without calling Telegram or leaking secrets
+  // 2. GET /preview works read-only without calling Telegram, leaking secrets, and aligns on 07:00 VN
   const previewRes = await worker.fetch(
     new Request('https://tbhgn-notifier.example/preview?date=2025-08-07&count=4'),
     env
@@ -714,6 +715,13 @@ test('Security: /health & /preview never leak secrets, no public send endpoint, 
   const previewText = await previewRes.text();
   assert.ok(!previewText.includes(FAKE_BOT_TOKEN));
   assert.ok(!previewText.includes(FAKE_CHAT_ID));
+  const previewJson = JSON.parse(previewText);
+  assert.equal(previewJson.preview.vietnamTime, '07:00');
+  assert.equal(previewJson.preview.scheduleConfig.hourVN, 7);
+  assert.equal(previewJson.preview.scheduleConfig.minuteVN, 0);
+  assert.equal(previewJson.preview.schedulerDecision.shouldDispatch, true);
+  assert.equal(previewJson.preview.schedulerDecision.reason, 'eligible');
+  assert.equal(previewJson.preview.upcomingReminders[0].scheduledTimeVN, '07:00');
   assert.equal(telegramCalls, 0);
 
   // 3. No public send endpoint
@@ -755,7 +763,7 @@ test('Security: /health & /preview never leak secrets, no public send endpoint, 
   // 6. Valid HMAC dry-run succeeds once, then replaying same nonce returns 409 NONCE_REPLAYED
   const validDryReq1 = await buildSignedAdminRequest({
     pathname: '/admin/dry-run',
-    bodyObj: { nowIso: '2026-03-02T06:00:00+07:00' },
+    bodyObj: { nowIso: '2026-03-02T07:00:00+07:00' },
     secret: FAKE_HMAC_SECRET,
     timestampSeconds: nowSec,
     nonce: 'nonce_unique_replay_0001',
@@ -765,7 +773,7 @@ test('Security: /health & /preview never leak secrets, no public send endpoint, 
 
   const replayReq = await buildSignedAdminRequest({
     pathname: '/admin/dry-run',
-    bodyObj: { nowIso: '2026-03-02T06:00:00+07:00' },
+    bodyObj: { nowIso: '2026-03-02T07:00:00+07:00' },
     secret: FAKE_HMAC_SECRET,
     timestampSeconds: nowSec,
     nonce: 'nonce_unique_replay_0001',
@@ -839,14 +847,14 @@ test('P0.2 Actual-Time Safety: delayed Cron scenarios, post-window retry expirat
     env = buildBaseEnv({ LUNAR_REMINDER_DO: namespace });
     const worker = createWorkerHandler();
 
-    // Case 1: Cron scheduled 05:55 VN, actually executes at 06:05 VN (14/01/2026) -> DISPATCHES
-    const c1Scheduled = Date.parse('2026-03-02T05:55:00+07:00');
-    const c1Actual = new Date('2026-03-02T06:05:00+07:00');
+    // Case 1: Cron scheduled 06:55 VN, actually executes at 07:05 VN (14/01/2026) -> DISPATCHES
+    const c1Scheduled = Date.parse('2026-03-02T06:55:00+07:00');
+    const c1Actual = new Date('2026-03-02T07:05:00+07:00');
     const r1 = await worker.handleScheduledTick(c1Scheduled, env, c1Actual);
     assert.equal(r1.dispatched, true);
     assert.equal(r1.outcome?.deliveryStatus, 'sent');
     assert.equal(r1.cronScheduledAtUtc, new Date(c1Scheduled).toISOString());
-    assert.equal(r1.vietnamTime, '06:05');
+    assert.equal(r1.vietnamTime, '07:05');
     assert.equal(telegramCalls, 1);
 
     // Case 2: Cron scheduled 11:55 VN (28/01/2026), actually executes at 12:05 VN -> BLOCKED (after_send_window)
@@ -857,10 +865,10 @@ test('P0.2 Actual-Time Safety: delayed Cron scenarios, post-window retry expirat
     assert.equal(r2.scheduleReason, 'after_send_window');
     assert.equal(telegramCalls, 1);
 
-    // Case 3: Cron scheduled on Lunar Day 14 (2026-04-01T06:00+07:00 = 14/02/2026),
-    // actually executes next day (2026-04-02T06:05+07:00 = 15/02/2026) -> BLOCKED (no backfill!)
-    const c3Scheduled = Date.parse('2026-04-01T06:00:00+07:00');
-    const c3Actual = new Date('2026-04-02T06:05:00+07:00');
+    // Case 3: Cron scheduled on Lunar Day 14 (2026-04-01T07:00+07:00 = 14/02/2026),
+    // actually executes next day (2026-04-02T07:05+07:00 = 15/02/2026) -> BLOCKED (no backfill!)
+    const c3Scheduled = Date.parse('2026-04-01T07:00:00+07:00');
+    const c3Actual = new Date('2026-04-02T07:05:00+07:00');
     const r3 = await worker.handleScheduledTick(c3Scheduled, env, c3Actual);
     assert.equal(r3.dispatched, false);
     assert.equal(r3.scheduleReason, 'not_reminder_day');
@@ -914,14 +922,27 @@ test('P0.2 Actual-Time Safety: delayed Cron scenarios, post-window retry expirat
     assert.equal(nearEnd429.deliveryStatus, 'expired');
     assert.equal(telegramCalls, 3);
 
-    // Case 5: UTC date differs from Vietnam UTC+7 business date
-    // 2026-04-29T23:05:00Z === 2026-04-30 06:05+07:00 (14/03/2026 lunar -> DISPATCHES)
+    // Case 5: UTC date differs from Vietnam UTC+7 business date (exact UTC midnight = 07:00 VN boundary)
+    // 2026-04-29T23:59:59Z === 2026-04-30 06:59:59+07:00 (14/03/2026 lunar, 1s before 07:00 -> BLOCKED)
     nextResponse = () =>
       new Response(JSON.stringify({ ok: true, result: { message_id: 2026 } }), { status: 200 });
-    const utcPrevDay = new Date('2026-04-29T23:05:00.000Z');
-    const r5a = await worker.handleScheduledTick(utcPrevDay.getTime(), env, utcPrevDay);
+    const utcPrevDayBefore7 = new Date('2026-04-29T23:59:59.000Z');
+    const r5pre = await worker.handleScheduledTick(
+      utcPrevDayBefore7.getTime(),
+      env,
+      utcPrevDayBefore7
+    );
+    assert.equal(r5pre.vietnamDateIso, '2026-04-30');
+    assert.equal(r5pre.vietnamTime, '06:59');
+    assert.equal(r5pre.dispatched, false);
+    assert.equal(r5pre.scheduleReason, 'before_scheduled_time');
+    assert.equal(telegramCalls, 3);
+
+    // 2026-04-30T00:00:00Z === 2026-04-30 07:00:00+07:00 (14/03/2026 lunar -> DISPATCHES)
+    const utcMidnightVn7 = new Date('2026-04-30T00:00:00.000Z');
+    const r5a = await worker.handleScheduledTick(utcMidnightVn7.getTime(), env, utcMidnightVn7);
     assert.equal(r5a.vietnamDateIso, '2026-04-30');
-    assert.equal(r5a.vietnamTime, '06:05');
+    assert.equal(r5a.vietnamTime, '07:00');
     assert.equal(r5a.dispatched, true);
     assert.equal(r5a.outcome?.deliveryStatus, 'sent');
     assert.equal(telegramCalls, 4);
@@ -1000,31 +1021,31 @@ test('P0.3 Operational Visibility: HMAC-protected POST /admin/status reports san
     // Seed all 5 operational statuses: sent, retry_pending, delivery_unknown, failed, expired
     mode = 'ok';
     await coordinator.dispatchLunarEvent(
-      evaluateLunarReminderSchedule(new Date('2026-03-02T06:00:00+07:00'), config).event!,
-      new Date('2026-03-02T06:00:00+07:00')
+      evaluateLunarReminderSchedule(new Date('2026-03-02T07:00:00+07:00'), config).event!,
+      new Date('2026-03-02T07:00:00+07:00')
     );
 
     mode = '429';
     await coordinator.dispatchLunarEvent(
-      evaluateLunarReminderSchedule(new Date('2026-03-16T06:00:00+07:00'), config).event!,
-      new Date('2026-03-16T06:00:00+07:00')
+      evaluateLunarReminderSchedule(new Date('2026-03-16T07:00:00+07:00'), config).event!,
+      new Date('2026-03-16T07:00:00+07:00')
     );
 
     mode = '502';
     await coordinator.dispatchLunarEvent(
-      evaluateLunarReminderSchedule(new Date('2026-04-01T06:00:00+07:00'), config).event!,
-      new Date('2026-04-01T06:00:00+07:00')
+      evaluateLunarReminderSchedule(new Date('2026-04-01T07:00:00+07:00'), config).event!,
+      new Date('2026-04-01T07:00:00+07:00')
     );
 
     mode = '403';
     await coordinator.dispatchLunarEvent(
-      evaluateLunarReminderSchedule(new Date('2026-04-15T06:00:00+07:00'), config).event!,
-      new Date('2026-04-15T06:00:00+07:00')
+      evaluateLunarReminderSchedule(new Date('2026-04-15T07:00:00+07:00'), config).event!,
+      new Date('2026-04-15T07:00:00+07:00')
     );
 
     // Expired directly (dispatched past window)
     await coordinator.dispatchLunarEvent(
-      evaluateLunarReminderSchedule(new Date('2026-04-30T06:00:00+07:00'), config).event!,
+      evaluateLunarReminderSchedule(new Date('2026-04-30T07:00:00+07:00'), config).event!,
       new Date('2026-04-30T12:30:00+07:00')
     );
 
@@ -1110,6 +1131,82 @@ test('P0.3 Operational Visibility: HMAC-protected POST /admin/status reports san
 
     // Status checks NEVER trigger retries or Telegram calls
     assert.equal(telegramCalls, callsBeforeStatusCheck);
+  } finally {
+    storage.close();
+  }
+});
+
+// ============================================================================
+// 7. PHASE 2 CRON SCHEDULE OPTIMIZATION (0 0-5 * * *, 07:00–12:00 VN)
+// ============================================================================
+
+test('Hourly Cron Schedule (0 0-5 * * *): missed 07:00 backup at 08:00 & HTTP 429 retry succeeds on next hourly Cron', async () => {
+  const storage = new NodeSqliteDurableStorage(':memory:');
+  try {
+    let telegramCalls = 0;
+    let return429Once = false;
+    const mockFetch = buildMockTelegramFetch(() => {
+      telegramCalls += 1;
+      if (return429Once) {
+        return429Once = false;
+        return new Response(
+          JSON.stringify({ ok: false, error_code: 429, parameters: { retry_after: 120 } }),
+          { status: 429 }
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: 7700 + telegramCalls } }),
+        { status: 200 }
+      );
+    });
+
+    let env!: WorkerEnv;
+    const { namespace } = createTestDoBinding(storage, () => env, { fetchImpl: mockFetch });
+    env = buildBaseEnv({ LUNAR_REMINDER_DO: namespace });
+    const worker = createWorkerHandler();
+
+    // Scenario A: 07:00 primary Cron was missed on Lunar Day 14 (2026-03-02);
+    // 08:00 backup Cron picks it up and sends once; 09:00–12:00 do NOT duplicate-send.
+    const t0800Day14 = new Date('2026-03-02T08:00:00+07:00');
+    const backupRes = await worker.handleScheduledTick(t0800Day14.getTime(), env, t0800Day14);
+    assert.equal(backupRes.dispatched, true);
+    assert.equal(backupRes.outcome?.deliveryStatus, 'sent');
+    assert.equal(backupRes.outcome?.claimReason, 'claimed_new');
+    assert.equal(telegramCalls, 1);
+
+    for (const hour of ['09', '10', '11', '12']) {
+      const t = new Date(`2026-03-02T${hour}:00:00+07:00`);
+      const dupCheck = await worker.handleScheduledTick(t.getTime(), env, t);
+      assert.equal(dupCheck.outcome?.deliveryStatus, 'sent');
+      assert.equal(dupCheck.outcome?.claimReason, 'already_sent');
+    }
+    assert.equal(telegramCalls, 1);
+
+    // Scenario B: On Lunar Day 28 (2026-03-16), 07:00 Cron hits HTTP 429 -> retry_pending;
+    // next hourly Cron at 08:00 (after retry_after=120s backoff has passed) retries and succeeds;
+    // remaining Crons 09:00–12:00 return already_sent.
+    return429Once = true;
+    const t0700Day28 = new Date('2026-03-16T07:00:00+07:00');
+    const first429 = await worker.handleScheduledTick(t0700Day28.getTime(), env, t0700Day28);
+    assert.equal(first429.outcome?.deliveryStatus, 'retry_pending');
+    assert.equal(first429.outcome?.errorCode, 'TELEGRAM_RATE_LIMITED_429');
+    assert.equal(first429.outcome?.attempts, 1);
+    assert.equal(telegramCalls, 2);
+
+    const t0800Day28 = new Date('2026-03-16T08:00:00+07:00');
+    const retryOk = await worker.handleScheduledTick(t0800Day28.getTime(), env, t0800Day28);
+    assert.equal(retryOk.outcome?.deliveryStatus, 'sent');
+    assert.equal(retryOk.outcome?.claimReason, 'claimed_retry');
+    assert.equal(retryOk.outcome?.attempts, 2);
+    assert.equal(telegramCalls, 3);
+
+    for (const hour of ['09', '10', '11', '12']) {
+      const t = new Date(`2026-03-16T${hour}:00:00+07:00`);
+      const afterOk = await worker.handleScheduledTick(t.getTime(), env, t);
+      assert.equal(afterOk.outcome?.deliveryStatus, 'sent');
+      assert.equal(afterOk.outcome?.claimReason, 'already_sent');
+    }
+    assert.equal(telegramCalls, 3);
   } finally {
     storage.close();
   }

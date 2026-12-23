@@ -684,7 +684,7 @@ export const LunarCalendarView: React.FC<LunarCalendarViewProps> = ({
                   <span>Lịch nhắc 14 &amp; 28 Âm lịch sắp tới</span>
                 </h3>
                 <p className="text-xs text-ink-muted">
-                  Khung giờ dự kiến: 06:00 ({VIETNAM_TIMEZONE}) · Gồm cả tháng nhuận
+                  Khung giờ dự kiến: {String(DEFAULT_REMINDER_HOUR_VN).padStart(2, '0')}:{String(DEFAULT_REMINDER_MINUTE_VN).padStart(2, '0')} ({VIETNAM_TIMEZONE}) · Gồm cả tháng nhuận
                 </p>
               </div>
             </div>

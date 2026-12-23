@@ -76,7 +76,7 @@ function createMiniflareInstance(options) {
       SERVICE_NAME: 'tbhgn-notifier-worker',
       SERVICE_VERSION: '2.0.0-phase2',
       LUNAR_REMINDER_ENABLED: enabled,
-      LUNAR_REMINDER_HOUR: '6',
+      LUNAR_REMINDER_HOUR: '7',
       LUNAR_REMINDER_MINUTE: '0',
       LUNAR_REMINDER_WINDOW_END_HOUR: '12',
       LUNAR_REMINDER_WINDOW_END_MINUTE: '0',
@@ -155,8 +155,9 @@ test('Cloudflare workerd native runtime: /health, /preview, SQLite DO migration 
     assert.equal(health.schedulerConfigured, true);
     assert.equal(health.enabled, false);
     assert.equal(health.timezone, 'Asia/Ho_Chi_Minh');
+    assert.equal(health.scheduleWindowVN, '07:00-12:00');
 
-    // 3. GET /preview works with leap month and emits /?view=calendar deep link
+    // 3. GET /preview works with leap month, aligns on 07:00 VN, and emits /?view=calendar deep link
     const previewRes = await mf1.dispatchFetch(
       'https://tbhgn-notifier.local/preview?date=2025-08-07&count=4'
     );
@@ -166,6 +167,9 @@ test('Cloudflare workerd native runtime: /health, /preview, SQLite DO migration 
     assert.equal(preview.preview.todayLunar.day, 14);
     assert.equal(preview.preview.todayLunar.month, 6);
     assert.equal(preview.preview.todayLunar.isLeapMonth, true);
+    assert.equal(preview.preview.vietnamTime, '07:00');
+    assert.equal(preview.preview.scheduleConfig.hourVN, 7);
+    assert.equal(preview.preview.upcomingReminders[0].scheduledTimeVN, '07:00');
     assert.equal(
       preview.preview.sampleMessage.buttonUrl,
       'https://duan.banghadengiacngo.io.vn/?view=calendar'
@@ -173,7 +177,7 @@ test('Cloudflare workerd native runtime: /health, /preview, SQLite DO migration 
 
     // 4 & 10. Cron handler executes under workerd; disabled flag prevents any Telegram send
     const scheduledRes = await mf1.dispatchFetch(
-      'https://tbhgn-notifier.local/cdn-cgi/local/scheduled?cron=*/5+*+*+*+*'
+      'https://tbhgn-notifier.local/cdn-cgi/local/scheduled?cron=0+0-5+*+*+*'
     );
     assert.equal(scheduledRes.status, 200);
     assert.equal(capturedOutbound.length, 0, 'Disabled flag must prevent any scheduled Telegram send');
@@ -192,7 +196,7 @@ test('Cloudflare workerd native runtime: /health, /preview, SQLite DO migration 
       solarIso: '2026-03-02',
       weekdayName: 'Thứ Hai',
       canChiYear: 'Bính Ngọ',
-      scheduledAt: '2026-03-02T06:00:00+07:00',
+      scheduledAt: '2026-03-02T07:00:00+07:00',
       windowExpiresAt: '2026-03-02T12:00:59+07:00',
       timezone: 'Asia/Ho_Chi_Minh',
     };
@@ -214,7 +218,7 @@ test('Cloudflare workerd native runtime: /health, /preview, SQLite DO migration 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           event: sampleEvent14,
-          nowIso: '2026-03-02T06:05:00+07:00',
+          nowIso: '2026-03-02T07:00:00+07:00',
         }),
       }),
       stub1.fetch('https://do.internal/internal/dispatch-lunar', {
@@ -222,7 +226,7 @@ test('Cloudflare workerd native runtime: /health, /preview, SQLite DO migration 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           event: sampleEvent14,
-          nowIso: '2026-03-02T06:05:00+07:00',
+          nowIso: '2026-03-02T07:00:00+07:00',
         }),
       }),
     ]);
@@ -292,7 +296,7 @@ test('Cloudflare workerd native runtime: /health, /preview, SQLite DO migration 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         event: sampleEvent14,
-        nowIso: '2026-03-02T06:20:00+07:00',
+        nowIso: '2026-03-02T08:00:00+07:00',
       }),
     });
     const afterRestartJson = await afterRestartRes.json();
@@ -313,7 +317,7 @@ test('Cloudflare workerd native runtime: /health, /preview, SQLite DO migration 
       solarIso: '2026-03-16',
       weekdayName: 'Thứ Hai',
       canChiYear: 'Bính Ngọ',
-      scheduledAt: '2026-03-16T06:00:00+07:00',
+      scheduledAt: '2026-03-16T07:00:00+07:00',
       windowExpiresAt: '2026-03-16T12:00:59+07:00',
       timezone: 'Asia/Ho_Chi_Minh',
     };
@@ -343,7 +347,7 @@ test('Cloudflare workerd native runtime: /health, /preview, SQLite DO migration 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           event: sampleEvent28,
-          nowIso: '2026-03-16T06:00:00+07:00',
+          nowIso: '2026-03-16T07:00:00+07:00',
         }),
       })
       .catch(() => null);
@@ -357,7 +361,7 @@ test('Cloudflare workerd native runtime: /health, /preview, SQLite DO migration 
     if (releaseHangingOutbound) releaseHangingOutbound();
     await inFlightPromise;
 
-    // Boot Instance 3 on the same SQLite disk -> evaluate after 30s lease has expired (06:01:00)
+    // Boot Instance 3 on the same SQLite disk -> evaluate on next hourly Cron after 30s lease has expired (08:00:00)
     mf3 = createMiniflareInstance({
       persistDir,
       enabled: 'true',
@@ -374,7 +378,7 @@ test('Cloudflare workerd native runtime: /health, /preview, SQLite DO migration 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         event: sampleEvent28,
-        nowIso: '2026-03-16T06:01:00+07:00',
+        nowIso: '2026-03-16T08:00:00+07:00',
       }),
     });
     const recoveryJson = await recoveryRes.json();
@@ -456,6 +460,7 @@ test('Cloudflare wrangler dev --test-scheduled CLI smoke verification (ephemeral
           assert.equal(json.ok, true);
           assert.equal(json.service, 'tbhgn-notifier-worker');
           assert.equal(json.enabled, false);
+          assert.equal(json.scheduleWindowVN, '07:00-12:00');
           break;
         }
       } catch {
@@ -471,9 +476,10 @@ test('Cloudflare wrangler dev --test-scheduled CLI smoke verification (ephemeral
     const prevJson = await prevRes.json();
     assert.equal(prevJson.ok, true);
     assert.equal(prevJson.preview.todayLunar.day, 14);
+    assert.equal(prevJson.preview.scheduleConfig.hourVN, 7);
 
     // Verify /__scheduled Cron trigger endpoint via wrangler dev --test-scheduled
-    const schedRes = await fetch(`${baseUrl}/__scheduled?cron=*/5+*+*+*+*`);
+    const schedRes = await fetch(`${baseUrl}/__scheduled?cron=0+0-5+*+*+*`);
     assert.equal(schedRes.status, 200);
   } finally {
     child.kill('SIGTERM');

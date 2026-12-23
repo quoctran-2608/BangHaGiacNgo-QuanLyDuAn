@@ -137,7 +137,7 @@ export function sanitizeHttpsAppUrl(raw: string | undefined): string {
 }
 
 export function parseWorkerConfig(env: Partial<WorkerEnv>): WorkerConfig {
-  const reminderHourVN = parseIntInRange(env.LUNAR_REMINDER_HOUR, 0, 23, 6);
+  const reminderHourVN = parseIntInRange(env.LUNAR_REMINDER_HOUR, 0, 23, 7);
   const reminderMinuteVN = parseIntInRange(env.LUNAR_REMINDER_MINUTE, 0, 59, 0);
   const rawEndHour = parseIntInRange(env.LUNAR_REMINDER_WINDOW_END_HOUR, 0, 23, 12);
   const rawEndMinute = parseIntInRange(env.LUNAR_REMINDER_WINDOW_END_MINUTE, 0, 59, 0);

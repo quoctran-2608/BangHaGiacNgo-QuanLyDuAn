@@ -634,7 +634,7 @@ test('Upcoming 14th & 28th lunar reminders sequence across 24+ consecutive month
   for (const r of reminders) {
     assert.ok(r.reminderDay === 14 || r.reminderDay === 28);
     assert.equal(r.lunar.day, r.reminderDay);
-    assert.equal(r.scheduledTimeVN, '06:00');
+    assert.equal(r.scheduledTimeVN, '07:00');
     assert.equal(r.timezone, 'Asia/Ho_Chi_Minh');
     assert.ok(!seenKeys.has(r.eventKey), `Duplicate eventKey ${r.eventKey}`);
     seenKeys.add(r.eventKey);
@@ -882,6 +882,8 @@ test('LunarCalendarView SSR render verification: leap month, preview notice, RBA
   );
 
   assert.match(html, /Lịch Âm – Dương/);
+  assert.match(html, /07:00/);
+  assert.doesNotMatch(html, /06:00/);
   assert.match(html, /Lịch nhắc tự động chưa được kích hoạt\./);
   assert.match(html, /Tháng nhuận|Nhuận/);
   assert.match(html, /Biên tập chương mẫu/);

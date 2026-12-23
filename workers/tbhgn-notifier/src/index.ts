@@ -203,9 +203,9 @@ export function createWorkerHandler(deps: WorkerRuntimeDeps = {}) {
         if (dateParam) {
           try {
             const parsed = parseSolarIso(dateParam);
-            // Interpret preview date at 06:00 Asia/Ho_Chi_Minh
+            // Interpret preview date at configured reminder time (default 07:00 Asia/Ho_Chi_Minh)
             referenceDate = new Date(
-              `${String(parsed.year).padStart(4, '0')}-${pad2(parsed.month)}-${pad2(parsed.day)}T06:00:00+07:00`
+              `${String(parsed.year).padStart(4, '0')}-${pad2(parsed.month)}-${pad2(parsed.day)}T${pad2(config.reminderHourVN)}:${pad2(config.reminderMinuteVN)}:00+07:00`
             );
           } catch {
             return jsonResponse(

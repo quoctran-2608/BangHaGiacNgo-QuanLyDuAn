@@ -23,12 +23,12 @@
 - **Worker riêng biệt:** `tbhgn-notifier-worker` (tại `workers/tbhgn-notifier/`), tách biệt hoàn toàn với Worker đang vận hành `zoom-su-phu-giang`.
 - **Độc lập hoàn toàn với hạ tầng App:** Không phụ thuộc Firebase Auth, trình duyệt, Express backend, VPS hay MCP Server.
 - **Thành phần trên Cloudflare:**
-  1. **Cron Trigger (`*/5 * * * *`):** Kích hoạt 5 phút/lần theo UTC. `controller.scheduledTime` chỉ dùng làm metadata; **thời gian thực thi thực tế** quyết định ngày nghiệp vụ `Asia/Ho_Chi_Minh` (UTC+7), cửa sổ gửi, retry và expiration.
-  2. **Ranh giới cửa sổ gửi:** Mặc định từ **`06:00:00` đến hết phút `12:00` (`12:00:59+07:00`)** trong cùng ngày 14 hoặc 28 âm lịch. Từ **`12:01:00+07:00`** trở đi: mọi Cron trễ bị chặn (`after_send_window`), mọi retry đến hạn chuyển sang `expired`, và hệ thống kiểm tra lại thời gian thực ngay trước khi gọi mạng gửi Telegram (`PRE_SEND_WINDOW_EXPIRED`). Không bao giờ gửi bù ngày cũ.
+  1. **Cron Trigger (`0 0-5 * * *` — 6 lượt/ngày):** Kích hoạt 6 lượt/ngày vào các khung giờ UTC `00:00–05:00`, tương ứng giờ Việt Nam (`Asia/Ho_Chi_Minh`, UTC+7): **`07:00`** (lượt gửi chính), **`08:00`, `09:00`, `10:00`, `11:00`** (lượt dự phòng / retry), và **`12:00`** (lượt cuối trước khi đóng cửa sổ). `controller.scheduledTime` chỉ dùng làm metadata; **thời gian thực thi thực tế** quyết định ngày nghiệp vụ `Asia/Ho_Chi_Minh`, cửa sổ gửi, retry và expiration.
+  2. **Ranh giới cửa sổ gửi:** Mặc định từ **`07:00:00` đến hết phút `12:00` (`12:00:59+07:00`)** trong cùng ngày 14 hoặc 28 âm lịch. Từ **`12:01:00+07:00`** trở đi: mọi Cron trễ bị chặn (`after_send_window`), mọi retry đến hạn chuyển sang `expired`, và hệ thống kiểm tra lại thời gian thực ngay trước khi gọi mạng gửi Telegram (`PRE_SEND_WINDOW_EXPIRED`). Không bao giờ gửi bù ngày cũ.
   3. **SQLite-backed Durable Object (`LunarReminderCoordinator`):** Dùng API giao dịch chính thức `storage.transactionSync(...)` (không gọi `BEGIN`/`COMMIT` thô, không gọi `fetch` trong transaction) để Atomic Claim trước khi gửi Telegram, lưu bảng `lunar_deliveries` và `hmac_nonces`.
   4. **Telegram Adapter (`sendMessage` only):** Gửi tin bằng Bot hiện có; tuyệt đối không gọi `setWebhook`, `deleteWebhook`, `getUpdates`.
      - `200` + `ok: true` + `message_id` hợp lệ → `sent`
-     - `429` (rate limit từ chối trước khi gửi) → `retry_pending` (tối đa 3 lần, backoff 60s/300s/900s hoặc theo `retry_after`, giới hạn trong cửa sổ cùng ngày)
+     - `429` (rate limit từ chối trước khi gửi) → `retry_pending` (tối đa 3 lần, backoff 60s/300s/900s hoặc theo `retry_after`, giới hạn trong cửa sổ cùng ngày). Với lịch Cron mỗi giờ (`0 0-5 * * *`), lượt retry sẽ chờ đến lượt Cron kế tiếp trong buổi sáng (tối đa khoảng 1 giờ trong điều kiện thông thường).
      - `4xx` khác / `200 ok: false` → `failed` (không retry)
      - **HTTP `5xx` (500/502/503/504), timeout, lỗi mạng, JSON 200 hỏng, hoặc stale `sending` lease** → **`delivery_unknown`** (không tự retry để tránh gửi trùng vào nhóm)
   5. **Liên kết Calendar (`/?view=calendar`):** Nút `📅 XEM LỊCH ÂM – DƯƠNG` mở `https://duan.banghadengiacngo.io.vn/?view=calendar`. App TBHGN chỉ chấp nhận giá trị allowlist `calendar`, bảo toàn route qua quá trình đăng nhập Google và không bypass `AuthGate` hay mở rộng RBAC.
@@ -45,7 +45,7 @@
 | `SERVICE_NAME` | `tbhgn-notifier-worker` | Tên dịch vụ trả về ở `/health` |
 | `SERVICE_VERSION` | `2.0.0-phase2` | Phiên bản Worker |
 | `LUNAR_REMINDER_ENABLED` | `false` | Công tắc bật/tắt gửi tự động (mặc định **TẮT**) |
-| `LUNAR_REMINDER_HOUR` | `6` | Giờ bắt đầu gửi theo `Asia/Ho_Chi_Minh` |
+| `LUNAR_REMINDER_HOUR` | `7` | Giờ bắt đầu gửi theo `Asia/Ho_Chi_Minh` (`07:00`) |
 | `LUNAR_REMINDER_MINUTE` | `0` | Phút bắt đầu gửi theo `Asia/Ho_Chi_Minh` |
 | `LUNAR_REMINDER_WINDOW_END_HOUR` | `12` | Giờ kết thúc cửa sổ gửi bù (hết phút `12:00`, tức `12:00:59+07:00`) |
 | `LUNAR_REMINDER_WINDOW_END_MINUTE` | `0` | Phút kết thúc cửa sổ gửi bù buổi sáng |
@@ -73,7 +73,7 @@
 Đăng nhập Cloudflare Dashboard → **Workers & Pages** và kiểm tra trước khi tạo Worker:
 - Tổng số **Cron Triggers** đang dùng trên toàn tài khoản (gồm `zoom-su-phu-giang` và các Worker khác) vẫn còn trống ít nhất **1** Cron Trigger.
 - Tài khoản hỗ trợ **SQLite-backed Durable Objects** (`new_sqlite_classes` trên Workers Free Plan).
-- Mức sử dụng dự kiến của `tbhgn-notifier-worker`: ~288 lượt Cron/ngày (~8.640 req/tháng, < 0,3% hạn mức Free Plan 100.000 req/ngày), ~144 lượt gọi DO/tháng (vào 2 buổi sáng 14 & 28 âm lịch), ~24–26 dòng SQLite/năm (< 100 KB). Chi phí dự kiến: **$0/tháng** trong phạm vi Free Plan.
+- Mức sử dụng dự kiến của `tbhgn-notifier-worker`: **6 lượt Cron/ngày** (~180 req/tháng, giảm 97,9% so với mức 288 lượt/ngày cũ; < 0,006% hạn mức Free Plan 100.000 req/ngày), ~12 lượt gọi DO/tháng (vào 2 buổi sáng 14 & 28 âm lịch), ~24–26 dòng SQLite/năm (< 100 KB). Chi phí dự kiến: **$0/tháng** trong phạm vi Free Plan.
 
 ### Bước 2 — Xác minh Worker độc lập & kiểm thử Cloudflare Native Runtime cục bộ
 ```bash
@@ -92,7 +92,7 @@ Trong terminal thứ 2 khi `wrangler dev --test-scheduled` đang chạy (mặc �
 ```bash
 curl -s http://127.0.0.1:8787/health | jq .
 curl -s "http://127.0.0.1:8787/preview?date=2025-08-07&count=6" | jq .
-curl -s "http://127.0.0.1:8787/__scheduled?cron=*/5+*+*+*+*"
+curl -s "http://127.0.0.1:8787/__scheduled?cron=0+0-5+*+*+*"
 ```
 
 ### Bước 3 — Đăng nhập Cloudflare & kiểm tra SQLite Durable Object migration (`v1`)
@@ -105,8 +105,8 @@ Xác nhận trong `workers/tbhgn-notifier/wrangler.toml`:
 - `[[migrations]]` có `tag = "v1"` và `new_sqlite_classes = ["LunarReminderCoordinator"]`
 - `LUNAR_REMINDER_ENABLED = "false"` và `ADMIN_TEST_SEND_ENABLED = "false"`
 
-### Bước 4 — Xác nhận Cron Trigger (`*/5 * * * *`)
-Xác nhận khối `[triggers]` trong `wrangler.toml` khai báo `crons = ["*/5 * * * *"]`.
+### Bước 4 — Xác nhận Cron Trigger (`0 0-5 * * *`)
+Xác nhận khối `[triggers]` trong `wrangler.toml` khai báo `crons = ["0 0-5 * * *"]` (6 lượt/ngày: `07:00–12:00` giờ Việt Nam) và `LUNAR_REMINDER_HOUR = "7"`.
 
 ### Bước 5 — Nạp Secrets (KHÔNG ghi vào file, Git hay chat)
 Nếu Worker chưa tồn tại trên tài khoản, chạy Bước 6 trước để tạo Worker (với `LUNAR_REMINDER_ENABLED = "false"`), sau đó nạp Secrets:
@@ -215,7 +215,7 @@ Chỉ thực hiện sau khi AI kiến trúc sư và Quản trị viên phê duy�
 3. Xác minh lại `GET /health`:
    ```bash
    curl -s https://<worker-subdomain>.workers.dev/health | jq .
-   # Kỳ vọng: ok=true, schedulerConfigured=true, enabled=true, scheduleWindowVN="06:00-12:00", includeLeapMonths=true
+   # Kỳ vọng: ok=true, schedulerConfigured=true, enabled=true, scheduleWindowVN="07:00-12:00", includeLeapMonths=true
    ```
 4. Sau sáng ngày 14 hoặc 28 âm lịch đầu tiên, gọi `POST /admin/status` để xác nhận trạng thái `sent` và `telegramMessageId`.
 

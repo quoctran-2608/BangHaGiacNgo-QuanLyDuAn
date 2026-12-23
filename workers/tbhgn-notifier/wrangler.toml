@@ -14,8 +14,9 @@ compatibility_date = "2025-02-01"
 workers_dev = true
 
 [triggers]
-# Runs every 5 minutes (UTC); business logic evaluates Asia/Ho_Chi_Minh (UTC+7).
-crons = ["*/5 * * * *"]
+# Runs 6 times/day at UTC 00:00–05:00 = Asia/Ho_Chi_Minh 07:00, 08:00, 09:00, 10:00, 11:00, 12:00.
+# 07:00 is the primary send; 08:00–11:00 are backup/retry runs; 12:00 is the final window run.
+crons = ["0 0-5 * * *"]
 
 [durable_objects]
 bindings = [
@@ -33,7 +34,7 @@ SERVICE_VERSION = "2.0.0-phase2"
 
 # Feature flag disabled by default so newly deployed Workers never send unexpectedly
 LUNAR_REMINDER_ENABLED = "false"
-LUNAR_REMINDER_HOUR = "6"
+LUNAR_REMINDER_HOUR = "7"
 LUNAR_REMINDER_MINUTE = "0"
 LUNAR_REMINDER_WINDOW_END_HOUR = "12"
 LUNAR_REMINDER_WINDOW_END_MINUTE = "0"

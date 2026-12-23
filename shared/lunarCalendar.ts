@@ -29,7 +29,7 @@ export const SUPPORTED_MIN_YEAR = 1900;
 export const SUPPORTED_MAX_YEAR = 2100;
 
 export const DEFAULT_REMINDER_DAYS = [14, 28] as const;
-export const DEFAULT_REMINDER_HOUR_VN = 6;
+export const DEFAULT_REMINDER_HOUR_VN = 7;
 export const DEFAULT_REMINDER_MINUTE_VN = 0;
 
 export const HEAVENLY_STEMS = [
@@ -118,7 +118,7 @@ export interface LunarReminderOccurrence {
   solarIso: string;
   weekdayName: string;
   reminderDay: number;
-  scheduledTimeVN: string; // e.g. "06:00"
+  scheduledTimeVN: string; // e.g. "07:00"
   timezone: typeof VIETNAM_TIMEZONE;
   daysUntil: number;
   label: string;

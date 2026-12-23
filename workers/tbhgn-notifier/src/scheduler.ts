@@ -72,7 +72,7 @@ function formatVnIsoTimestamp(solar: SolarDate, hour: number, minute: number, se
 /**
  * Evaluates whether a Cloudflare Cron invocation at `now` should dispatch
  * a Vietnamese lunar reminder (14th or 28th lunar day) within the configured
- * Asia/Ho_Chi_Minh morning send window (default 06:00–12:00).
+ * Asia/Ho_Chi_Minh morning send window (default 07:00–12:00).
  *
  * Guarantees:
  * - Never sends before the configured hour/minute in Asia/Ho_Chi_Minh.
