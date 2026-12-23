@@ -884,12 +884,12 @@ test('LunarCalendarView SSR render verification: leap month, preview notice, RBA
   assert.match(html, /Lịch Âm – Dương/);
   assert.match(html, /07:00/);
   assert.doesNotMatch(html, /06:00/);
-  assert.match(html, /Lịch nhắc tự động chưa được kích hoạt\./);
+  assert.match(html, /Đang kiểm tra trạng thái lịch nhắc\.\.\./);
   assert.match(html, /Tháng nhuận|Nhuận/);
   assert.match(html, /Biên tập chương mẫu/);
   assert.doesNotMatch(html, /Công việc đã lưu trữ không được hiện/);
   assert.doesNotMatch(html, /Bản ghi test sandbox không được hiện/);
-  assert.doesNotMatch(html, /Đã kết nối Telegram|Đã kết nối Zoom|Đã gửi thành công/);
+  assert.doesNotMatch(html, /Đã kết nối Telegram|Đã kết nối Zoom|Đã gửi thành công|Telegram đã kết nối thành công/);
 
   // Verify deterministic event key helper
   const dayInfo = getCalendarDayInfo({ year: 2025, month: 8, day: 7 });

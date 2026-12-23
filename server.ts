@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import { verifyFirebaseIdToken as verifyFirebaseIdTokenShared } from './server/mcp/auth.js';
 import { loadMcpConfig } from './server/mcp/config.js';
 import { mountMcpServer } from './server/mcp/router.js';
+import { mountLunarStatusProxy } from './server/lunarStatusProxy.js';
 
 dotenv.config();
 
@@ -177,6 +178,10 @@ async function createServer() {
             : 'Không thể xác minh quyền Quản trị viên.',
       });
     }
+  });
+
+  mountLunarStatusProxy(app, {
+    verifyFirebaseIdToken,
   });
 
   // Ensure unmatched /api/* endpoints return JSON 404 instead of falling through to SPA HTML

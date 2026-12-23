@@ -1,13 +1,18 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Bell,
   BellOff,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
   Clock3,
   ExternalLink,
+  HelpCircle,
   Info,
+  Loader2,
   Moon,
+  RefreshCw,
 } from 'lucide-react';
 import {
   buildSolarMonthGrid,
@@ -30,6 +35,12 @@ import {
 } from '../../shared/lunarCalendar';
 import { CategoryItem, ProjectMember, TaskItem } from '../types/project';
 import {
+  fetchLunarReminderStatus,
+  getExpectedPreviewTimeVN,
+  LunarStatusInput,
+  resolveLunarReminderUiModel,
+} from '../utils/lunarReminderStatus';
+import {
   getEffectiveCategory,
   isTaskOverdue,
   resolveTaskAssignees,
@@ -45,6 +56,12 @@ interface LunarCalendarViewProps {
   onSelectTask: (taskId: string) => void;
   /** Optional reference date override (used for deterministic testing) */
   referenceDate?: Date;
+  /** Optional initial status override (used for deterministic SSR/unit tests) */
+  initialReminderStatus?: LunarStatusInput;
+  /** Optional auth token provider override (defaults to active Firebase Auth session in browser) */
+  getAuthToken?: () => Promise<string | null>;
+  /** Optional flag to skip automatic fetch on mount (used in tests) */
+  disableStatusAutoFetch?: boolean;
 }
 
 const MONTH_OPTIONS = Array.from({ length: 12 }, (_, idx) => idx + 1);
@@ -69,6 +86,9 @@ export const LunarCalendarView: React.FC<LunarCalendarViewProps> = ({
   members = [],
   onSelectTask,
   referenceDate,
+  initialReminderStatus,
+  getAuthToken,
+  disableStatusAutoFetch = false,
 }) => {
   const todayVN: SolarDate = useMemo(
     () => getVietnamToday(referenceDate),
@@ -78,6 +98,65 @@ export const LunarCalendarView: React.FC<LunarCalendarViewProps> = ({
 
   const [viewYear, setViewYear] = useState<number>(todayVN.year);
   const [viewMonth, setViewMonth] = useState<number>(todayVN.month);
+  const [reminderStatusInput, setReminderStatusInput] = useState<LunarStatusInput>(
+    initialReminderStatus ?? { kind: 'loading' }
+  );
+  const [isRefreshingStatus, setIsRefreshingStatus] = useState<boolean>(false);
+  const statusAbortRef = useRef<AbortController | null>(null);
+
+  const resolveAuthToken = useCallback(async (): Promise<string | null> => {
+    if (getAuthToken) {
+      return getAuthToken();
+    }
+    if (typeof window === 'undefined') {
+      return null;
+    }
+    try {
+      const { auth } = await import('../firebase');
+      return auth.currentUser ? await auth.currentUser.getIdToken() : null;
+    } catch {
+      return null;
+    }
+  }, [getAuthToken]);
+
+  const loadReminderStatus = useCallback(async () => {
+    if (typeof window === 'undefined') return;
+
+    statusAbortRef.current?.abort();
+    const controller = new AbortController();
+    statusAbortRef.current = controller;
+
+    setIsRefreshingStatus(true);
+    try {
+      const nextStatus = await fetchLunarReminderStatus({
+        getAuthToken: resolveAuthToken,
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) {
+        setReminderStatusInput(nextStatus);
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsRefreshingStatus(false);
+      }
+    }
+  }, [resolveAuthToken]);
+
+  useEffect(() => {
+    if (disableStatusAutoFetch || initialReminderStatus) {
+      return;
+    }
+    void loadReminderStatus();
+    return () => {
+      statusAbortRef.current?.abort();
+    };
+  }, [disableStatusAutoFetch, initialReminderStatus, loadReminderStatus]);
+
+  const expectedPreviewTimeVN = useMemo(() => getExpectedPreviewTimeVN(), []);
+  const reminderStatusModel = useMemo(
+    () => resolveLunarReminderUiModel(reminderStatusInput, expectedPreviewTimeVN),
+    [reminderStatusInput, expectedPreviewTimeVN]
+  );
   const [selectedIso, setSelectedIso] = useState<string>(todayIso);
   const [taskScopeFilter, setTaskScopeFilter] = useState<'all' | 'overdue'>('all');
 
@@ -672,9 +751,9 @@ export const LunarCalendarView: React.FC<LunarCalendarViewProps> = ({
             </div>
           </section>
 
-          {/* Upcoming 14th & 28th Lunar Reminders Preview (Phase 1 Read-Only Preview) */}
+          {/* Upcoming 14th & 28th Lunar Reminders with Live Runtime Status */}
           <section
-            aria-label="Xem trước lịch nhắc ngày 14 và 28 âm lịch"
+            aria-label="Lịch nhắc ngày 14 và 28 âm lịch"
             className="bg-white border border-nga-xam rounded-xl p-4 space-y-3"
           >
             <div className="flex items-start justify-between gap-2">
@@ -684,25 +763,110 @@ export const LunarCalendarView: React.FC<LunarCalendarViewProps> = ({
                   <span>Lịch nhắc 14 &amp; 28 Âm lịch sắp tới</span>
                 </h3>
                 <p className="text-xs text-ink-muted">
-                  Khung giờ dự kiến: {String(DEFAULT_REMINDER_HOUR_VN).padStart(2, '0')}:{String(DEFAULT_REMINDER_MINUTE_VN).padStart(2, '0')} ({VIETNAM_TIMEZONE}) · Gồm cả tháng nhuận
+                  Lịch xem trước: {String(DEFAULT_REMINDER_HOUR_VN).padStart(2, '0')}:{String(DEFAULT_REMINDER_MINUTE_VN).padStart(2, '0')} ({VIETNAM_TIMEZONE}) · Gồm cả tháng nhuận
                 </p>
               </div>
+
+              {!disableStatusAutoFetch && (
+                <button
+                  type="button"
+                  onClick={() => void loadReminderStatus()}
+                  disabled={isRefreshingStatus}
+                  title="Kiểm tra lại trạng thái dịch vụ nhắc lịch"
+                  aria-label="Kiểm tra lại trạng thái dịch vụ nhắc lịch"
+                  className="p-1.5 rounded-lg border border-nga-xam text-ink-muted hover:text-huyen-lam hover:bg-nga-thien transition-colors disabled:opacity-50 shrink-0"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isRefreshingStatus ? 'animate-spin' : ''}`}
+                  />
+                </button>
+              )}
             </div>
 
-            {/* Mandatory Phase 1 Status Notice */}
+            {/* Live Lunar Reminder Status Banner (6 honest runtime states) */}
             <div
               role="status"
-              className="rounded-lg border border-minh-kim-border bg-minh-kim-soft/80 px-3 py-2.5 flex items-start gap-2.5 text-xs text-huyen-lam"
+              data-lunar-status={reminderStatusModel.state}
+              data-lunar-stale={reminderStatusModel.isStale ? 'true' : 'false'}
+              className={`rounded-lg border px-3 py-2.5 flex items-start gap-2.5 text-xs ${
+                reminderStatusModel.state === 'active'
+                  ? reminderStatusModel.isStale || reminderStatusModel.scheduleMismatchNotice
+                    ? 'border-minh-kim-border bg-minh-kim-soft/80 text-huyen-lam'
+                    : 'border-emerald-200 bg-emerald-50/80 text-huyen-lam'
+                  : reminderStatusModel.state === 'not_configured'
+                    ? 'border-chu-sa/30 bg-chu-sa-soft/70 text-huyen-lam'
+                    : reminderStatusModel.state === 'unknown'
+                      ? 'border-nga-xam bg-nga-thien/90 text-huyen-lam'
+                      : reminderStatusModel.state === 'loading'
+                        ? 'border-nga-xam bg-trang-nga text-huyen-lam'
+                        : 'border-minh-kim-border bg-minh-kim-soft/80 text-huyen-lam'
+              }`}
             >
-              <BellOff className="w-4 h-4 text-minh-kim-ink shrink-0 mt-0.5" />
-              <div className="space-y-0.5 leading-relaxed">
-                <div className="font-semibold text-minh-kim-ink">
-                  Lịch nhắc tự động chưa được kích hoạt.
+              {reminderStatusModel.state === 'active' ? (
+                <Bell
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    reminderStatusModel.isStale || reminderStatusModel.scheduleMismatchNotice
+                      ? 'text-minh-kim-ink'
+                      : 'text-emerald-700'
+                  }`}
+                />
+              ) : reminderStatusModel.state === 'loading' ? (
+                <Loader2 className="w-4 h-4 text-huyen-lam/70 shrink-0 mt-0.5 animate-spin" />
+              ) : reminderStatusModel.state === 'not_configured' ? (
+                <AlertTriangle className="w-4 h-4 text-chu-sa shrink-0 mt-0.5" />
+              ) : reminderStatusModel.state === 'unknown' ? (
+                <HelpCircle className="w-4 h-4 text-ink-muted shrink-0 mt-0.5" />
+              ) : (
+                <BellOff className="w-4 h-4 text-minh-kim-ink shrink-0 mt-0.5" />
+              )}
+
+              <div className="space-y-1 leading-relaxed min-w-0">
+                <div
+                  className={`font-semibold ${
+                    reminderStatusModel.state === 'active' &&
+                    !reminderStatusModel.isStale &&
+                    !reminderStatusModel.scheduleMismatchNotice
+                      ? 'text-emerald-900'
+                      : reminderStatusModel.state === 'not_configured'
+                        ? 'text-chu-sa'
+                        : reminderStatusModel.state === 'disabled'
+                          ? 'text-minh-kim-ink'
+                          : 'text-huyen-lam'
+                  }`}
+                >
+                  {reminderStatusModel.headline}
                 </div>
-                <p className="text-[11px] text-huyen-lam/80">
-                  Danh sách dưới đây là lịch xem trước để đối chiếu ngày âm – dương.
-                  Gửi tự động qua Telegram và tích hợp Zoom dự kiến sẽ triển khai ở các giai đoạn tiếp theo.
+
+                <p className="text-[11px] text-huyen-lam/85">
+                  {reminderStatusModel.detail}
                 </p>
+
+                {reminderStatusModel.secondaryNote && (
+                  <p className="text-[11px] text-ink-muted">
+                    {reminderStatusModel.secondaryNote}
+                  </p>
+                )}
+
+                {reminderStatusModel.scheduleMismatchNotice && (
+                  <p className="text-[11px] font-semibold text-chu-sa pt-0.5">
+                    {reminderStatusModel.scheduleMismatchNotice}
+                  </p>
+                )}
+
+                {reminderStatusModel.staleNotice && (
+                  <p className="text-[11px] font-medium text-minh-kim-ink pt-0.5">
+                    {reminderStatusModel.staleNotice}
+                  </p>
+                )}
+
+                {reminderStatusModel.state !== 'loading' &&
+                  reminderStatusModel.state !== 'unknown' &&
+                  !reminderStatusModel.isStale &&
+                  reminderStatusModel.verifiedAtVN && (
+                    <p className="text-[10px] text-ink-muted tabular-nums">
+                      Xác minh lúc {reminderStatusModel.verifiedAtVN} ({VIETNAM_TIMEZONE})
+                    </p>
+                  )}
               </div>
             </div>
 
