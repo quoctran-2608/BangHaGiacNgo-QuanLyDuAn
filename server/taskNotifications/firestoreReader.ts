@@ -15,6 +15,7 @@ interface FirestoreDocument {
 
 interface FirestoreRunQueryRow {
   document?: FirestoreDocument;
+  readTime?: string;
 }
 
 export interface FirestorePaginationCursor {
@@ -92,6 +93,132 @@ function extractParentTaskIdFromLogName(name: string | undefined): string {
   return '';
 }
 
+/**
+ * Extracts the exact raw Firestore `timestampValue` string from REST fields
+ * without passing through JS Date (which truncates microsecond/nanosecond precision).
+ */
+function extractRawTimestampValue(
+  fields: Record<string, unknown> | undefined,
+  fieldName: string
+): string | null {
+  const rawField = fields?.[fieldName];
+  if (rawField && typeof rawField === 'object' && !Array.isArray(rawField)) {
+    const ts = (rawField as { timestampValue?: unknown }).timestampValue;
+    if (typeof ts === 'string' && ts.trim().length > 0) {
+      return ts.trim();
+    }
+  }
+  return null;
+}
+
+function parseTimestampEpochAndNanos(iso: string): { sec: number; nanos: number } | null {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  const sec = Math.floor(ms / 1000);
+  const fracMatch = /\.(\d+)/.exec(iso);
+  if (!fracMatch) {
+    return { sec, nanos: (ms % 1000 + 1000) % 1000 * 1_000_000 };
+  }
+  const nanos = Number.parseInt(fracMatch[1].slice(0, 9).padEnd(9, '0'), 10);
+  return { sec, nanos: Number.isFinite(nanos) ? nanos : 0 };
+}
+
+function compareActivityLogsAsc(a: ActivityLog, b: ActivityLog): number {
+  const ta = parseTimestampEpochAndNanos(a.createdAt);
+  const tb = parseTimestampEpochAndNanos(b.createdAt);
+  if (ta && tb) {
+    if (ta.sec !== tb.sec) return ta.sec - tb.sec;
+    if (ta.nanos !== tb.nanos) return ta.nanos - tb.nanos;
+  } else {
+    const diff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
+    if (Number.isFinite(diff) && diff !== 0) return diff;
+  }
+  return a.id.localeCompare(b.id);
+}
+
+const MAX_SAFE_ERROR_MESSAGE_LEN = 180;
+
+function sanitizeFirestoreErrorMessage(raw: string): string {
+  const cleaned = raw
+    .replace(/-----BEGIN[\s\S]*?-----END[^\r\n]*/g, '[redacted-key]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(/"private_key"\s*:\s*"[^"]*"/gi, '"private_key":"[redacted]"')
+    .replace(/[?&](?:key|token|access_token)=[^&\s]+/gi, '')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length <= MAX_SAFE_ERROR_MESSAGE_LEN) {
+    return cleaned;
+  }
+  return `${cleaned.slice(0, MAX_SAFE_ERROR_MESSAGE_LEN - 1)}…`;
+}
+
+/**
+ * Extracts bounded, sanitized error status/code/message from a Firestore REST API error response
+ * (supports both `{ error: { ... } }` and `:runQuery` array `[{ error: { ... } }]` formats).
+ * Never leaks tokens, headers, service account JSON, private keys, or full document bodies.
+ */
+async function formatSafeFirestoreError(
+  prefix: string,
+  resp: Response
+): Promise<string> {
+  const base = `${prefix} (${resp.status})`;
+  let text = '';
+  try {
+    text = await resp.text();
+  } catch {
+    return base;
+  }
+  if (!text || text.trim().length === 0) {
+    return base;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return base;
+  }
+
+  let errObj: Record<string, unknown> | null = null;
+  if (Array.isArray(parsed) && parsed.length > 0 && parsed[0] && typeof parsed[0] === 'object') {
+    const candidate = (parsed[0] as Record<string, unknown>).error;
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      errObj = candidate as Record<string, unknown>;
+    }
+  } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const candidate = (parsed as Record<string, unknown>).error;
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      errObj = candidate as Record<string, unknown>;
+    }
+  }
+
+  if (!errObj) {
+    return base;
+  }
+
+  const rawStatus = typeof errObj.status === 'string' ? errObj.status : '';
+  const safeStatus = rawStatus.replace(/[^A-Za-z0-9_]/g, '').slice(0, 40);
+  const rawCode =
+    typeof errObj.code === 'number' && Number.isFinite(errObj.code)
+      ? String(errObj.code)
+      : '';
+  const rawMessage = typeof errObj.message === 'string' ? errObj.message : '';
+  const safeMessage = rawMessage ? sanitizeFirestoreErrorMessage(rawMessage) : '';
+
+  const metaParts: string[] = [String(resp.status)];
+  if (rawCode && rawCode !== String(resp.status)) {
+    metaParts.push(`code=${rawCode}`);
+  }
+  if (safeStatus) {
+    metaParts.push(safeStatus);
+  }
+
+  const header = `${prefix} (${metaParts.join(' ')})`;
+  return safeMessage ? `${header}: ${safeMessage}` : header;
+}
+
 function mapDecodedTask(id: string, data: Record<string, unknown>): TaskItem {
   const rawStatus = typeof data.status === 'string' ? data.status : null;
   const status: TaskStatus | null =
@@ -163,6 +290,8 @@ export interface CreateFirestoreReaderOptions {
   bridge: McpFirestoreBridge;
   fetchImpl?: typeof fetch;
   now?: () => number;
+  activityLogsPageSize?: number;
+  activityLogsMaxPages?: number;
 }
 
 /**
@@ -241,7 +370,9 @@ export function createTaskNotificationFirestoreReader(
       body: JSON.stringify({ structuredQuery }),
     });
     if (!resp.ok) {
-      throw new Error(`Firestore tasks query failed (${resp.status})`);
+      throw new Error(
+        await formatSafeFirestoreError('Firestore tasks query failed', resp)
+      );
     }
 
     const rows = (await resp.json()) as FirestoreRunQueryRow[];
@@ -325,7 +456,9 @@ export function createTaskNotificationFirestoreReader(
       return { items: [], nextCursor: null, hasMore: false };
     }
     if (!resp.ok) {
-      throw new Error(`Firestore comment logs query failed (${resp.status})`);
+      throw new Error(
+        await formatSafeFirestoreError('Firestore comment logs query failed', resp)
+      );
     }
 
     const rows = (await resp.json()) as FirestoreRunQueryRow[];
@@ -379,86 +512,161 @@ export function createTaskNotificationFirestoreReader(
     },
 
     async listTaskActivityLogs(taskId: string, limit = 30): Promise<ActivityLog[]> {
-      const url = `${documentsBase}/tasks/${encodeURIComponent(
-        taskId
-      )}/activityLogs?pageSize=${Math.min(100, Math.max(1, limit))}&orderBy=createdAt%20desc`;
-      const resp = await authedFetch(url, { method: 'GET' });
+      const pageLimit = Math.min(100, Math.max(1, limit));
+      const url = `${documentsBase}/tasks/${encodeURIComponent(taskId)}:runQuery`;
+      const structuredQuery: Record<string, unknown> = {
+        from: [{ collectionId: 'activityLogs', allDescendants: false }],
+        orderBy: [
+          { field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' },
+          { field: { fieldPath: '__name__' }, direction: 'DESCENDING' },
+        ],
+        limit: pageLimit,
+      };
+
+      const resp = await authedFetch(url, {
+        method: 'POST',
+        body: JSON.stringify({ structuredQuery }),
+      });
       if (resp.status === 404) return [];
       if (!resp.ok) {
-        throw new Error(`Firestore activityLogs read failed (${resp.status})`);
+        throw new Error(
+          await formatSafeFirestoreError('Firestore activityLogs read failed', resp)
+        );
       }
-      const data = (await resp.json()) as { documents?: FirestoreDocument[] };
+
+      const rawJson = (await resp.json()) as unknown;
+      const rows = Array.isArray(rawJson) ? (rawJson as FirestoreRunQueryRow[]) : [];
       const logs: ActivityLog[] = [];
-      for (const doc of data.documents ?? []) {
-        if (!doc.fields) continue;
+      for (const row of rows) {
+        if (!row?.document?.fields || !row.document.name) continue;
         const mapped = mapDecodedActivityLog(
-          doc.name,
-          decodeFirestoreFields(doc.fields as Record<string, never>)
+          row.document.name,
+          decodeFirestoreFields(row.document.fields as Record<string, never>)
         );
         if (mapped) logs.push(mapped);
       }
-      return logs.sort((a, b) => {
-        const diff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
-        if (Number.isFinite(diff) && diff !== 0) return diff;
-        return a.id.localeCompare(b.id);
-      });
+      return logs.sort(compareActivityLogsAsc);
     },
 
     async listTaskActivityLogsSince(
       taskId: string,
       sinceIso: string
     ): Promise<ActivityLog[]> {
-      const sinceMs = Date.parse(sinceIso);
-      const maxPages = 20;
-      const pageSize = 100;
+      const pageSize = Math.min(
+        100,
+        Math.max(1, options.activityLogsPageSize ?? 100)
+      );
+      const maxPages = Math.min(
+        50,
+        Math.max(1, options.activityLogsMaxPages ?? 20)
+      );
+      const url = `${documentsBase}/tasks/${encodeURIComponent(taskId)}:runQuery`;
       const collected: ActivityLog[] = [];
-      let pageToken: string | undefined;
+      const seenDocNames = new Set<string>();
+      let cursor: FirestorePaginationCursor | null = null;
 
       for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
-        let url = `${documentsBase}/tasks/${encodeURIComponent(
-          taskId
-        )}/activityLogs?pageSize=${pageSize}&orderBy=createdAt%20desc`;
-        if (pageToken) {
-          url += `&pageToken=${encodeURIComponent(pageToken)}`;
-        }
-
-        const resp = await authedFetch(url, { method: 'GET' });
-        if (resp.status === 404) break;
-        if (!resp.ok) {
-          throw new Error(`Firestore activityLogs read failed (${resp.status})`);
-        }
-        const data = (await resp.json()) as {
-          documents?: FirestoreDocument[];
-          nextPageToken?: string;
+        const structuredQuery: Record<string, unknown> = {
+          from: [{ collectionId: 'activityLogs', allDescendants: false }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'createdAt' },
+              op: 'GREATER_THAN_OR_EQUAL',
+              value: { timestampValue: sinceIso },
+            },
+          },
+          orderBy: [
+            { field: { fieldPath: 'createdAt' }, direction: 'ASCENDING' },
+            { field: { fieldPath: '__name__' }, direction: 'ASCENDING' },
+          ],
+          limit: pageSize + 1,
         };
 
-        let reachedOlderThanSince = false;
-        for (const doc of data.documents ?? []) {
-          if (!doc.fields) continue;
-          const mapped = mapDecodedActivityLog(
-            doc.name,
-            decodeFirestoreFields(doc.fields as Record<string, never>)
-          );
-          if (!mapped) continue;
-          const createdMs = Date.parse(mapped.createdAt);
-          if (Number.isFinite(sinceMs) && Number.isFinite(createdMs) && createdMs < sinceMs) {
-            reachedOlderThanSince = true;
-            continue;
-          }
-          collected.push(mapped);
+        if (cursor?.timestampIso && cursor?.documentName) {
+          structuredQuery.startAt = {
+            values: [
+              { timestampValue: cursor.timestampIso },
+              { referenceValue: cursor.documentName },
+            ],
+            before: false,
+          };
         }
 
-        if (reachedOlderThanSince || !data.nextPageToken) {
-          break;
+        const resp = await authedFetch(url, {
+          method: 'POST',
+          body: JSON.stringify({ structuredQuery }),
+        });
+        if (resp.status === 404) break;
+        if (!resp.ok) {
+          throw new Error(
+            await formatSafeFirestoreError('Firestore activityLogs read failed', resp)
+          );
         }
-        pageToken = data.nextPageToken;
+
+        const rawJson = (await resp.json()) as unknown;
+        const rows = Array.isArray(rawJson) ? (rawJson as FirestoreRunQueryRow[]) : [];
+
+        const docRows: Array<{
+          documentName: string;
+          rawCreatedAtTimestamp: string | null;
+          mapped: ActivityLog | null;
+        }> = [];
+
+        for (const row of rows) {
+          // Valid empty runQuery response contains only `{ readTime }` with no `document`.
+          if (!row?.document?.fields || !row.document.name) continue;
+          const rawCreatedAtTimestamp = extractRawTimestampValue(
+            row.document.fields,
+            'createdAt'
+          );
+          const mapped = mapDecodedActivityLog(
+            row.document.name,
+            decodeFirestoreFields(row.document.fields as Record<string, never>)
+          );
+          docRows.push({
+            documentName: row.document.name,
+            rawCreatedAtTimestamp,
+            mapped,
+          });
+        }
+
+        const hasMore = docRows.length > pageSize;
+        const pageEntries = hasMore ? docRows.slice(0, pageSize) : docRows;
+
+        for (const entry of pageEntries) {
+          if (seenDocNames.has(entry.documentName)) continue;
+          seenDocNames.add(entry.documentName);
+          if (entry.mapped) {
+            collected.push(entry.mapped);
+          }
+        }
+
+        if (!hasMore) {
+          return collected.sort(compareActivityLogsAsc);
+        }
+
+        if (pageIndex === maxPages - 1) {
+          throw new Error(
+            `Firestore activityLogs pagination limit reached (${maxPages}x${pageSize}) for task ${taskId}`
+          );
+        }
+
+        const lastEntry = pageEntries[pageEntries.length - 1];
+        const nextTimestamp =
+          lastEntry?.rawCreatedAtTimestamp ?? lastEntry?.mapped?.createdAt ?? null;
+        if (!lastEntry?.documentName || !nextTimestamp) {
+          throw new Error(
+            `Firestore activityLogs pagination cursor missing timestamp or document reference for task ${taskId}`
+          );
+        }
+
+        cursor = {
+          timestampIso: nextTimestamp,
+          documentName: lastEntry.documentName,
+        };
       }
 
-      return collected.sort((a, b) => {
-        const diff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
-        if (Number.isFinite(diff) && diff !== 0) return diff;
-        return a.id.localeCompare(b.id);
-      });
+      return collected.sort(compareActivityLogsAsc);
     },
 
     listRecentCommentActivityLogsPage,
@@ -478,7 +686,9 @@ export function createTaskNotificationFirestoreReader(
       );
       if (resp.status === 404) return null;
       if (!resp.ok) {
-        throw new Error(`Firestore task read failed (${resp.status})`);
+        throw new Error(
+          await formatSafeFirestoreError('Firestore task read failed', resp)
+        );
       }
       const doc = (await resp.json()) as FirestoreDocument;
       if (!doc.fields) return null;

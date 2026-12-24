@@ -1063,31 +1063,185 @@ test('Pagination: 55 tasks with IDENTICAL timestamp, multiple identical-timestam
   }
 });
 
-test('FirestoreReader.listTaskActivityLogsSince paginates >30 activityLogs/task via nextPageToken without truncation', async () => {
-  const baseMs = Date.parse('2026-04-10T07:00:00.000Z');
+test('FirestoreReader.listTaskActivityLogsSince uses POST :runQuery with timestamp+full-ref cursor pagination across >30 logs, identical timestamps, and microsecond precision', async () => {
+  const projectId = 'gen-lang-client-0491463422';
+  const databaseId = 'ai-studio-tbhgnqunldnsch-a72a3d00-34e2-44ed-b19a-4166785fc8ab';
+  const taskId = 'task_c6b330a84d4a';
+  const expectedUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/tasks/${taskId}:runQuery`;
+  const sinceIso = '2026-04-10T07:00:00.000Z';
+
+  // 35 logs total (>30 logs/task), with pageSize=15 -> 3 pages (15 + 15 + 5).
+  // Indices 13, 14 (end of page 1), 15 (start of page 2), 16 share the EXACT SAME microsecond timestamp!
+  const sharedMicroTs = '2026-04-10T07:00:14.123456Z';
   const totalLogs = 35;
 
-  // Simulate Firestore REST API returning 20 logs on page 1 + nextPageToken, then 15 logs on page 2
-  const makeRestDoc = (idx: number) => ({
-    name: `projects/p/databases/d/documents/tasks/task_busy/activityLogs/log_v${idx + 1}_id${String(idx).padStart(2, '0')}`,
-    fields: {
-      id: { stringValue: `log_v${idx + 1}_id${String(idx).padStart(2, '0')}` },
-      taskId: { stringValue: 'task_busy' },
-      actorUid: { stringValue: 'uid_admin' },
-      actorName: { stringValue: 'Quốc Trần' },
-      action: { stringValue: 'status_change' },
-      summary: { stringValue: 'Trạng thái: Đang làm → Chờ duyệt' },
-      createdAt: { timestampValue: new Date(baseMs + idx * 1000).toISOString() },
-    },
-  });
+  const makeRestDoc = (idx: number) => {
+    const id =
+      idx === 34
+        ? 'log_v35_tg_subtask01'
+        : `log_v${String(idx + 1).padStart(2, '0')}_id${String(idx).padStart(2, '0')}`;
+    const ts =
+      idx >= 13 && idx <= 16
+        ? sharedMicroTs
+        : `2026-04-10T07:00:${String(idx).padStart(2, '0')}.654321Z`;
+    return {
+      name: `projects/${projectId}/databases/${databaseId}/documents/tasks/${taskId}/activityLogs/${id}`,
+      fields: {
+        id: { stringValue: id },
+        taskId: { stringValue: taskId },
+        actorUid: { stringValue: 'uid_admin' },
+        actorName: { stringValue: 'Quốc Trần' },
+        action: { stringValue: idx === 34 ? 'create' : 'status_change' },
+        summary: {
+          stringValue:
+            idx === 34 ? 'Tạo công việc mới' : 'Trạng thái: Đang làm → Chờ duyệt',
+        },
+        createdAt: { timestampValue: ts },
+      },
+    };
+  };
 
-  // Firestore returns createdAt desc
-  const allDesc = Array.from({ length: totalLogs }, (_, i) => makeRestDoc(totalLogs - 1 - i));
-  let requestCount = 0;
+  // Pre-sorted in Firestore (createdAt ASC, __name__ ASC) order
+  const allAsc = Array.from({ length: totalLogs }, (_, i) => makeRestDoc(i)).sort(
+    (a, b) => {
+      const tsCmp = a.fields.createdAt.timestampValue.localeCompare(
+        b.fields.createdAt.timestampValue
+      );
+      return tsCmp !== 0 ? tsCmp : a.name.localeCompare(b.name);
+    }
+  );
+
+  const capturedRequests: Array<{
+    url: string;
+    method: string;
+    body: { structuredQuery: Record<string, unknown> };
+  }> = [];
 
   const reader = createTaskNotificationFirestoreReader({
-    projectId: 'p',
-    databaseId: 'd',
+    projectId,
+    databaseId,
+    activityLogsPageSize: 15,
+    bridge: {
+      mode: 'service_account_file',
+      ready: true,
+      async getAccessToken() {
+        return 'fake_read_token_secret_do_not_log';
+      },
+    },
+    fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const parsedBody = JSON.parse(String(init?.body ?? '{}')) as {
+        structuredQuery: Record<string, unknown>;
+      };
+      capturedRequests.push({
+        url: String(url),
+        method: String(init?.method ?? 'GET'),
+        body: parsedBody,
+      });
+
+      const sq = parsedBody.structuredQuery as {
+        limit: number;
+        startAt?: {
+          values: [{ timestampValue: string }, { referenceValue: string }];
+          before: boolean;
+        };
+      };
+
+      let filtered = allAsc.filter(
+        (doc) => doc.fields.createdAt.timestampValue >= sinceIso
+      );
+      if (sq.startAt) {
+        assert.equal(sq.startAt.before, false);
+        const [cursorTs, cursorRef] = [
+          sq.startAt.values[0].timestampValue,
+          sq.startAt.values[1].referenceValue,
+        ];
+        filtered = filtered.filter((doc) => {
+          const tsCmp = doc.fields.createdAt.timestampValue.localeCompare(cursorTs);
+          if (tsCmp > 0) return true;
+          if (tsCmp < 0) return false;
+          return doc.name.localeCompare(cursorRef) > 0;
+        });
+      }
+
+      const slice = filtered.slice(0, sq.limit);
+      const rows =
+        slice.length > 0
+          ? slice.map((document) => ({
+              document,
+              readTime: '2026-04-10T07:05:00.000000Z',
+            }))
+          : [{ readTime: '2026-04-10T07:05:00.000000Z' }];
+      return new Response(JSON.stringify(rows), { status: 200 });
+    }) as typeof fetch,
+  });
+
+  const logs = await reader.listTaskActivityLogsSince!(taskId, sinceIso);
+
+  // Verify 3 paginated POST :runQuery requests
+  assert.equal(capturedRequests.length, 3);
+  for (const req of capturedRequests) {
+    assert.equal(req.method, 'POST');
+    assert.equal(req.url, expectedUrl);
+    const sq = req.body.structuredQuery as Record<string, unknown>;
+    assert.deepEqual(sq.from, [{ collectionId: 'activityLogs', allDescendants: false }]);
+    assert.deepEqual(sq.where, {
+      fieldFilter: {
+        field: { fieldPath: 'createdAt' },
+        op: 'GREATER_THAN_OR_EQUAL',
+        value: { timestampValue: sinceIso },
+      },
+    });
+    assert.deepEqual(sq.orderBy, [
+      { field: { fieldPath: 'createdAt' }, direction: 'ASCENDING' },
+      { field: { fieldPath: '__name__' }, direction: 'ASCENDING' },
+    ]);
+    assert.equal(sq.limit, 16); // pageSize (15) + 1 lookahead
+  }
+
+  // Page 1 has no startAt cursor
+  assert.equal(capturedRequests[0].body.structuredQuery.startAt, undefined);
+
+  // Page 2 cursor MUST preserve exact microsecond timestampValue AND full document referenceValue (never bare logId)
+  assert.deepEqual(capturedRequests[1].body.structuredQuery.startAt, {
+    values: [
+      { timestampValue: sharedMicroTs },
+      {
+        referenceValue: `projects/${projectId}/databases/${databaseId}/documents/tasks/${taskId}/activityLogs/log_v15_id14`,
+      },
+    ],
+    before: false,
+  });
+
+  // Page 3 cursor also uses full document referenceValue
+  assert.deepEqual(capturedRequests[2].body.structuredQuery.startAt, {
+    values: [
+      { timestampValue: allAsc[29].fields.createdAt.timestampValue },
+      { referenceValue: allAsc[29].name },
+    ],
+    before: false,
+  });
+
+  // All 35 logs returned in exact ascending order with zero drops or duplicates
+  assert.equal(logs.length, 35, 'Must NOT truncate tasks with >30 activityLogs');
+  assert.equal(logs[0].id, 'log_v01_id00');
+  assert.equal(logs[14].id, 'log_v15_id14');
+  assert.equal(logs[15].id, 'log_v16_id15');
+  assert.equal(logs[34].id, 'log_v35_tg_subtask01');
+  assert.equal(isUserOptedInTelegramLogId(logs[34].id), true);
+});
+
+test('FirestoreReader.listTaskActivityLogs uses POST :runQuery (DESC orderBy, ASC return) and handles empty { readTime } response cleanly', async () => {
+  const projectId = 'gen-lang-client-0491463422';
+  const databaseId = 'ai-studio-tbhgnqunldnsch-a72a3d00-34e2-44ed-b19a-4166785fc8ab';
+  const taskId = 'task_d4f7bfb32ce2';
+  const expectedUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/tasks/${taskId}:runQuery`;
+
+  let callNum = 0;
+  const capturedBodies: Array<Record<string, unknown>> = [];
+
+  const reader = createTaskNotificationFirestoreReader({
+    projectId,
+    databaseId,
     bridge: {
       mode: 'service_account_file',
       ready: true,
@@ -1095,35 +1249,273 @@ test('FirestoreReader.listTaskActivityLogsSince paginates >30 activityLogs/task 
         return 'fake_read_token';
       },
     },
-    fetchImpl: (async (url: RequestInfo | URL) => {
-      requestCount += 1;
-      const urlStr = String(url);
-      if (!urlStr.includes('pageToken=')) {
+    fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
+      callNum += 1;
+      assert.equal(String(url), expectedUrl);
+      assert.equal(init?.method, 'POST');
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+        structuredQuery: Record<string, unknown>;
+      };
+      capturedBodies.push(parsed.structuredQuery);
+
+      if (callNum === 1) {
+        // Valid empty runQuery response containing ONLY readTime and no document
         return new Response(
-          JSON.stringify({
-            documents: allDesc.slice(0, 20),
-            nextPageToken: 'page_2_token',
-          }),
+          JSON.stringify([{ readTime: '2026-04-12T08:00:00.000000Z' }]),
           { status: 200 }
         );
       }
+
+      // DESC order from Firestore -> must be returned in ASC order by listTaskActivityLogs
       return new Response(
-        JSON.stringify({
-          documents: allDesc.slice(20),
-        }),
+        JSON.stringify([
+          {
+            document: {
+              name: `projects/${projectId}/databases/${databaseId}/documents/tasks/${taskId}/activityLogs/log_v2_tg_b`,
+              fields: {
+                id: { stringValue: 'log_v2_tg_b' },
+                taskId: { stringValue: taskId },
+                actorUid: { stringValue: 'uid_admin' },
+                actorName: { stringValue: 'Quốc Trần' },
+                action: { stringValue: 'status_change' },
+                summary: { stringValue: 'Trạng thái: Chưa bắt đầu → Đang làm' },
+                createdAt: { timestampValue: '2026-04-12T08:02:00.200000Z' },
+              },
+            },
+            readTime: '2026-04-12T08:03:00.000000Z',
+          },
+          {
+            document: {
+              name: `projects/${projectId}/databases/${databaseId}/documents/tasks/${taskId}/activityLogs/log_v1_tg_a`,
+              fields: {
+                id: { stringValue: 'log_v1_tg_a' },
+                taskId: { stringValue: taskId },
+                actorUid: { stringValue: 'uid_admin' },
+                actorName: { stringValue: 'Quốc Trần' },
+                action: { stringValue: 'create' },
+                summary: { stringValue: 'Tạo công việc mới' },
+                createdAt: { timestampValue: '2026-04-12T08:01:00.100000Z' },
+              },
+            },
+            readTime: '2026-04-12T08:03:00.000000Z',
+          },
+        ]),
         { status: 200 }
       );
     }) as typeof fetch,
   });
 
-  const logs = await reader.listTaskActivityLogsSince!(
-    'task_busy',
-    new Date(baseMs).toISOString()
+  // 1. Empty { readTime } response from listTaskActivityLogsSince -> [] (no error)
+  const emptySince = await reader.listTaskActivityLogsSince!(
+    taskId,
+    '2026-04-12T08:00:00.000Z'
   );
-  assert.equal(requestCount, 2);
-  assert.equal(logs.length, 35, 'Must NOT truncate tasks with >30 activityLogs');
-  assert.equal(logs[0].id, 'log_v1_id00');
-  assert.equal(logs[34].id, 'log_v35_id34');
+  assert.deepEqual(emptySince, []);
+
+  // 2. listTaskActivityLogs -> POST :runQuery with DESC orderBy, returned ASC
+  const logs = await reader.listTaskActivityLogs(taskId, 25);
+  assert.deepEqual(capturedBodies[1], {
+    from: [{ collectionId: 'activityLogs', allDescendants: false }],
+    orderBy: [
+      { field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' },
+      { field: { fieldPath: '__name__' }, direction: 'DESCENDING' },
+    ],
+    limit: 25,
+  });
+  assert.equal(logs.length, 2);
+  assert.equal(logs[0].id, 'log_v1_tg_a');
+  assert.equal(logs[1].id, 'log_v2_tg_b');
+});
+
+test('FirestoreReader HTTP 400 / pagination cap holds processor checkpoint, logs safe bounded error without leaking secrets, and recovers to deliver _tg_ subtask event', async () => {
+  const { dir, filePath } = makeTempStateFile();
+  try {
+    const projectId = 'gen-lang-client-0491463422';
+    const databaseId = 'ai-studio-tbhgnqunldnsch-a72a3d00-34e2-44ed-b19a-4166785fc8ab';
+    const subtaskId = 'task_d4f7bfb32ce2';
+    const initialCheckpoint = '2026-04-12T08:00:00.000Z';
+
+    const store = new TaskNotifierStateStore(filePath);
+    store.updateSettings(
+      { enabled: true }, // Default OPTIONAL mode
+      'uid_admin',
+      initialCheckpoint
+    );
+
+    const secretToken = 'ya29.SECRET_OAUTH_TOKEN_MUST_NEVER_APPEAR_IN_LOGS';
+    let activityMode: 'fail_400' | 'truncate_cap' | 'ok_tg' = 'fail_400';
+
+    const reader = createTaskNotificationFirestoreReader({
+      projectId,
+      databaseId,
+      activityLogsPageSize: 2,
+      activityLogsMaxPages: 1,
+      bridge: {
+        mode: 'service_account_file',
+        ready: true,
+        async getAccessToken() {
+          return secretToken;
+        },
+      },
+      fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
+        const urlStr = String(url);
+        // memberDirectory GET
+        if (urlStr.includes('/memberDirectory')) {
+          return new Response(
+            JSON.stringify({
+              documents: [
+                {
+                  name: `projects/${projectId}/databases/${databaseId}/documents/memberDirectory/uid_admin`,
+                  fields: { displayName: { stringValue: 'Quốc Trần' } },
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        // tasks :runQuery
+        if (urlStr.endsWith('/documents:runQuery')) {
+          return new Response(
+            JSON.stringify([
+              {
+                document: {
+                  name: `projects/${projectId}/databases/${databaseId}/documents/tasks/${subtaskId}`,
+                  fields: {
+                    displayCode: { stringValue: '10.1' },
+                    parentId: { stringValue: 'task_c6b330a84d4a' },
+                    title: { stringValue: 'Công việc con 10.1' },
+                    status: { stringValue: 'Chưa bắt đầu' },
+                    assigneeUids: { arrayValue: { values: [{ stringValue: 'uid_admin' }] } },
+                    version: { integerValue: '1' },
+                    updatedAt: { timestampValue: '2026-04-12T08:01:00.000000Z' },
+                  },
+                },
+                readTime: '2026-04-12T08:02:00.000000Z',
+              },
+            ]),
+            { status: 200 }
+          );
+        }
+        // activityLogs :runQuery for subtask
+        if (urlStr.endsWith(`/documents/tasks/${subtaskId}:runQuery`)) {
+          assert.equal(init?.method, 'POST');
+          if (activityMode === 'fail_400') {
+            // Firestore :runQuery frequently returns error wrapped in a JSON array
+            return new Response(
+              JSON.stringify([
+                {
+                  error: {
+                    code: 400,
+                    status: 'INVALID_ARGUMENT',
+                    message: `Invalid structuredQuery parameter with Bearer ${secretToken} and admin@example.com`,
+                  },
+                },
+              ]),
+              { status: 400 }
+            );
+          }
+          if (activityMode === 'truncate_cap') {
+            // Return 3 docs (> pageSize=2) on maxPages=1 -> must throw truncation error
+            return new Response(
+              JSON.stringify([0, 1, 2].map((i) => ({
+                document: {
+                  name: `projects/${projectId}/databases/${databaseId}/documents/tasks/${subtaskId}/activityLogs/log_v${i + 1}_tg_cap${i}`,
+                  fields: {
+                    id: { stringValue: `log_v${i + 1}_tg_cap${i}` },
+                    taskId: { stringValue: subtaskId },
+                    actorUid: { stringValue: 'uid_admin' },
+                    actorName: { stringValue: 'Quốc Trần' },
+                    action: { stringValue: 'create' },
+                    summary: { stringValue: 'Tạo công việc mới' },
+                    createdAt: { timestampValue: `2026-04-12T08:01:0${i}.000000Z` },
+                  },
+                },
+              }))),
+              { status: 200 }
+            );
+          }
+          return new Response(
+            JSON.stringify([
+              {
+                document: {
+                  name: `projects/${projectId}/databases/${databaseId}/documents/tasks/${subtaskId}/activityLogs/log_v1_tg_sub101`,
+                  fields: {
+                    id: { stringValue: 'log_v1_tg_sub101' },
+                    taskId: { stringValue: subtaskId },
+                    actorUid: { stringValue: 'uid_admin' },
+                    actorName: { stringValue: 'Quốc Trần' },
+                    action: { stringValue: 'create' },
+                    summary: { stringValue: 'Tạo công việc mới' },
+                    createdAt: { timestampValue: '2026-04-12T08:01:00.500000Z' },
+                  },
+                },
+                readTime: '2026-04-12T08:02:00.000000Z',
+              },
+            ]),
+            { status: 200 }
+          );
+        }
+        throw new Error(`Unexpected URL: ${urlStr}`);
+      }) as typeof fetch,
+    });
+
+    // 1. Direct error formatting verification: includes status+message, redacts token & email
+    await assert.rejects(
+      () => reader.listTaskActivityLogsSince!(subtaskId, initialCheckpoint),
+      (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        assert.ok(msg.includes('400 INVALID_ARGUMENT'), `Expected status in error: ${msg}`);
+        assert.ok(msg.includes('Invalid structuredQuery parameter'), `Expected safe msg: ${msg}`);
+        assert.equal(msg.includes(secretToken), false, 'Must NEVER leak OAuth token');
+        assert.equal(msg.includes('admin@example.com'), false, 'Must NEVER leak email');
+        return true;
+      }
+    );
+
+    const deliveredPayloads: TaskNotificationEventPayload[] = [];
+    const proc = new TaskNotificationProcessor({
+      stateStore: store,
+      reader,
+      serverEnvEnabled: true,
+      workerUrl: 'http://127.0.0.1:8787/internal/task-notify',
+      hmacSecret: 'task_secret_minimum_32_characters_long_001',
+      allowLoopbackWorkerForTest: true,
+      fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        deliveredPayloads.push(
+          JSON.parse(String(init?.body ?? '{}')) as TaskNotificationEventPayload
+        );
+        return new Response(JSON.stringify({ ok: true, action: 'sent' }), { status: 200 });
+      }) as typeof fetch,
+      now: () => Date.parse('2026-04-12T08:02:00.000Z'),
+    });
+
+    // 2. Processor tick during HTTP 400 -> holds checkpoint at initialCheckpoint, 0 sends
+    const tick400 = await proc.runTick();
+    assert.equal(tick400.delivered, 0);
+    assert.equal(store.getCheckpointIso(), initialCheckpoint);
+
+    // 3. Processor tick when pagination cap hit with remaining data -> throws & holds checkpoint
+    activityMode = 'truncate_cap';
+    const tickCap = await proc.runTick();
+    assert.equal(tickCap.delivered, 0);
+    assert.equal(store.getCheckpointIso(), initialCheckpoint);
+
+    // 4. Once POST :runQuery succeeds -> reads _tg_ subtask log, classifies, sends Telegram, advances checkpoint
+    activityMode = 'ok_tg';
+    const tickOk = await proc.runTick();
+    assert.equal(tickOk.delivered, 1);
+    assert.equal(deliveredPayloads.length, 1);
+    assert.equal(deliveredPayloads[0].taskId, subtaskId);
+    assert.equal(deliveredPayloads[0].displayCode, '10.1');
+    assert.equal(deliveredPayloads[0].eventKind, 'created');
+    assert.equal(
+      deliveredPayloads[0].eventId,
+      `evt_task_${subtaskId}_log_v1_tg_sub101`
+    );
+    assert.equal(store.getCheckpointIso(), '2026-04-12T08:01:00.500Z');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ============================================================================
