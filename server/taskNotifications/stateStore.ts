@@ -38,6 +38,11 @@ export interface UpsertRetryResult {
   queued: boolean;
   queueFull: boolean;
   prunedExpiredCount: number;
+  discarded?: boolean;
+}
+
+export interface UpsertRetryOptions {
+  enforceActivationCutoff?: boolean;
 }
 
 export interface RetryQueueStats {
@@ -308,6 +313,19 @@ export class TaskNotifierStateStore {
       ) {
         this.state.checkpointIso = nowIso;
       }
+      const nextActivatedMs = Date.parse(nowIso);
+      if (Number.isFinite(nextActivatedMs) && this.state.retryQueue.length > 0) {
+        this.state.retryQueue = this.state.retryQueue.filter((item) => {
+          const occurredMs = Date.parse(item.event.occurredAtIso);
+          return !Number.isFinite(occurredMs) || occurredMs >= nextActivatedMs;
+        });
+      }
+    }
+
+    // Whenever Admin turns the master toggle OFF, immediately cancel all pending retries
+    // without touching processedEventIds (delivery history / deduplication stays intact).
+    if (!nextEnabled && this.state.retryQueue.length > 0) {
+      this.state.retryQueue = [];
     }
 
     this.state.settings = {
@@ -353,13 +371,18 @@ export class TaskNotifierStateStore {
   }
 
   /**
-   * Prunes items that are already processed or truly expired (>24h old).
+   * Prunes items that are already processed, truly expired (>24h old), or
+   * invalidated because notifications are disabled / event occurred before activation cutoff.
    * Never deletes valid, unexpired retry events.
    */
   pruneExpiredRetries(nowMs = Date.now()): number {
     let prunedExpiredCount = 0;
     let changed = false;
     const kept: PendingTaskRetry[] = [];
+    const enabled = this.state.settings.enabled;
+    const activatedMs = this.state.settings.activatedAt
+      ? Date.parse(this.state.settings.activatedAt)
+      : NaN;
 
     for (const existing of this.state.retryQueue) {
       if (this.state.processedEventIds.includes(existing.event.eventId)) {
@@ -374,6 +397,18 @@ export class TaskNotifierStateStore {
         this.recordProcessedEventIdNoSave(existing.event.eventId);
         prunedExpiredCount += 1;
         this.state.prunedExpiredRetryCount += 1;
+        changed = true;
+        continue;
+      }
+      if (!enabled) {
+        changed = true;
+        continue;
+      }
+      if (
+        Number.isFinite(activatedMs) &&
+        Number.isFinite(occurredMs) &&
+        occurredMs < activatedMs
+      ) {
         changed = true;
         continue;
       }
@@ -396,10 +431,38 @@ export class TaskNotifierStateStore {
    * Updates an existing retry item in place, or enqueues a new one if capacity remains
    * after pruning truly expired (>24h) items.
    *
+   * Refuses to write back retries when master toggle is OFF (or before activation cutoff
+   * when `enforceActivationCutoff` is set), preventing in-flight requests from re-queuing
+   * stale retries after Admin disables or re-enables notifications.
+   *
    * NEVER evicts a valid retry item when full — instead signals `queueFull: true`
    * so the processor applies backpressure, pauses ingesting new events, and holds checkpoint.
    */
-  upsertRetry(item: PendingTaskRetry, nowMs = Date.now()): UpsertRetryResult {
+  upsertRetry(
+    item: PendingTaskRetry,
+    nowMs = Date.now(),
+    options?: UpsertRetryOptions
+  ): UpsertRetryResult {
+    const occurredMs = Date.parse(item.event.occurredAtIso);
+    const activatedMs = this.state.settings.activatedAt
+      ? Date.parse(this.state.settings.activatedAt)
+      : NaN;
+    const beforeActivationCutoff =
+      Boolean(options?.enforceActivationCutoff) &&
+      Number.isFinite(activatedMs) &&
+      Number.isFinite(occurredMs) &&
+      occurredMs < activatedMs;
+
+    if (!this.state.settings.enabled || beforeActivationCutoff) {
+      this.removeRetry(item.event.eventId);
+      return {
+        queued: false,
+        queueFull: false,
+        prunedExpiredCount: 0,
+        discarded: true,
+      };
+    }
+
     const existingIdx = this.state.retryQueue.findIndex(
       (existing) => existing.event.eventId === item.event.eventId
     );
@@ -486,12 +549,22 @@ export class TaskNotifierStateStore {
           ? new Date(raw.lastRetryOverflowAtIso).toISOString()
           : null;
 
+      const settings = sanitizeTaskNotificationSettings(raw.settings);
+      const activatedMs = settings.activatedAt ? Date.parse(settings.activatedAt) : NaN;
+      const effectiveRetryQueue = settings.enabled
+        ? retryQueue.filter((item) => {
+            if (!Number.isFinite(activatedMs)) return true;
+            const occurredMs = Date.parse(item.event.occurredAtIso);
+            return !Number.isFinite(occurredMs) || occurredMs >= activatedMs;
+          })
+        : [];
+
       return {
         schemaVersion: 2,
-        settings: sanitizeTaskNotificationSettings(raw.settings),
+        settings,
         checkpointIso,
         processedEventIds,
-        retryQueue,
+        retryQueue: effectiveRetryQueue,
         prunedExpiredRetryCount,
         lastRetryOverflowAtIso,
       };

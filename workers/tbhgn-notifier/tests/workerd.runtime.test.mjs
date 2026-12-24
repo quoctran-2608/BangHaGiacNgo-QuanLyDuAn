@@ -104,7 +104,7 @@ function createMiniflareInstance(options) {
       LUNAR_REMINDER_RETENTION_DAYS: '400',
       TBHGN_APP_URL: 'https://duan.banghadengiacngo.io.vn',
       ADMIN_TEST_SEND_ENABLED: adminTestSendEnabled,
-      TASK_NOTIFY_ENABLED: taskNotifyEnabled,
+      TASK_NOTIFICATIONS_ENABLED: taskNotifyEnabled,
       TASK_NOTIFY_HMAC_SECRET: FAKE_TASK_HMAC_SECRET,
       TELEGRAM_BOT_TOKEN: FAKE_BOT_TOKEN,
       TELEGRAM_CHAT_ID: FAKE_CHAT_ID,
@@ -544,7 +544,7 @@ test('Cloudflare workerd native runtime: /internal/task-notify (disabled, HMAC, 
   let mfEnabled;
 
   try {
-    // 1. Disabled by default (TASK_NOTIFY_ENABLED=false) -> 503 TASK_NOTIFICATIONS_DISABLED, zero Telegram calls
+    // 1. Disabled by default (TASK_NOTIFICATIONS_ENABLED=false) -> 503 TASK_NOTIFICATIONS_DISABLED, zero Telegram calls
     mfDisabled = createMiniflareInstance({
       persistDir,
       enabled: 'false',
@@ -584,7 +584,7 @@ test('Cloudflare workerd native runtime: /internal/task-notify (disabled, HMAC, 
     await mfDisabled.dispose();
     mfDisabled = null;
 
-    // 2. Enabled instance (TASK_NOTIFY_ENABLED=true)
+    // 2. Enabled instance (TASK_NOTIFICATIONS_ENABLED=true)
     mfEnabled = createMiniflareInstance({
       persistDir,
       enabled: 'false',

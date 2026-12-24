@@ -12,6 +12,7 @@ import {
   computeTaskUpdateDiff,
   DEFAULT_TASK_NOTIFICATION_EVENT_MODES,
   DEFAULT_TASK_NOTIFICATION_SETTINGS,
+  isExcludedTechnicalActivity,
   isUserOptedInTelegramLogId,
   type TaskNotificationEventModes,
   type TaskNotificationEventPayload,
@@ -1279,3 +1280,301 @@ test('Admin Settings & /api/notification-mode API enforce 401/403/400 and persis
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ============================================================================
+// 7. PHASE 3B FINAL HOTFIX REGRESSIONS (FIX 2 & FIX 3)
+// ============================================================================
+
+test('FIX 2: Disabling master toggle cancels pending retries, preserves processedEventIds, enforces new activation cutoff on re-enable, and sends new opt-in events', async () => {
+  const { dir, filePath } = makeTempStateFile();
+  try {
+    let clockMs = Date.parse('2026-04-12T08:00:00.000Z');
+    const store = new TaskNotifierStateStore(filePath);
+
+    // Seed existing delivery history to verify disabling NEVER wipes processedEventIds
+    store.markEventProcessed('evt_task_history_keep_001');
+
+    // Enable with default OPTIONAL mode at 08:00:00Z
+    store.updateSettings(
+      { enabled: true },
+      'uid_admin',
+      new Date(clockMs).toISOString()
+    );
+
+    const reader = new InMemoryFirestoreReader();
+    reader.tasks = [
+      makeTask({
+        id: 'task_old_retry',
+        displayCode: '9.1',
+        title: 'Task trước khi tắt',
+        updatedAt: '2026-04-12T08:01:00.000Z',
+      }),
+    ];
+    reader.logsByTaskId.set('task_old_retry', [
+      makeLog({
+        id: 'log_v1_tg_old001',
+        taskId: 'task_old_retry',
+        action: 'create',
+        createdAt: '2026-04-12T08:01:00.000Z',
+      }),
+    ]);
+
+    const sentEventIds: string[] = [];
+    let shouldRateLimit = true;
+    const mockFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as TaskNotificationEventPayload;
+      if (shouldRateLimit) {
+        return new Response(
+          JSON.stringify({ ok: false, action: 'retry_scheduled', retryAfterSeconds: 30 }),
+          { status: 429, headers: { 'Retry-After': '30' } }
+        );
+      }
+      sentEventIds.push(payload.eventId);
+      return new Response(JSON.stringify({ ok: true, action: 'sent' }), { status: 200 });
+    }) as typeof fetch;
+
+    const proc = new TaskNotificationProcessor({
+      stateStore: store,
+      reader,
+      serverEnvEnabled: true,
+      workerUrl: 'http://127.0.0.1:8787/internal/task-notify',
+      hmacSecret: 'task_secret_minimum_32_characters_long_001',
+      allowLoopbackWorkerForTest: true,
+      fetchImpl: mockFetch,
+      now: () => clockMs,
+    });
+
+    // 1. Event A enters retryQueue due to 429
+    clockMs = Date.parse('2026-04-12T08:02:00.000Z');
+    const tick1 = await proc.runTick();
+    assert.equal(tick1.retried, 1);
+    assert.equal(store.getRetryQueue().length, 1);
+    assert.equal(
+      store.getRetryQueue()[0].event.eventId,
+      'evt_task_task_old_retry_log_v1_tg_old001'
+    );
+
+    // 2. Admin disables master toggle -> pending retries cleared immediately; processedEventIds preserved
+    clockMs = Date.parse('2026-04-12T08:03:00.000Z');
+    proc.updateSettings({ enabled: false }, 'uid_admin');
+    assert.equal(store.getRetryQueue().length, 0);
+    assert.equal(store.hasProcessedEvent('evt_task_history_keep_001'), true);
+
+    // Reload from disk to confirm atomic JSON persistence cleared retryQueue while preserving history
+    const reloadedAfterDisable = new TaskNotifierStateStore(filePath);
+    assert.equal(reloadedAfterDisable.getSettings().enabled, false);
+    assert.equal(reloadedAfterDisable.getRetryQueue().length, 0);
+    assert.equal(reloadedAfterDisable.hasProcessedEvent('evt_task_history_keep_001'), true);
+
+    // 3. Admin re-enables master toggle at 08:05:00Z -> new activation cutoff applied
+    clockMs = Date.parse('2026-04-12T08:05:00.000Z');
+    shouldRateLimit = false;
+    const reenabled = proc.updateSettings({ enabled: true }, 'uid_admin');
+    assert.equal(reenabled.enabled, true);
+    assert.equal(reenabled.activatedAt, '2026-04-12T08:05:00.000Z');
+    assert.equal(store.getCheckpointIso(), '2026-04-12T08:05:00.000Z');
+
+    // 4. Advance clock past old retry window -> old event MUST NOT be sent
+    clockMs = Date.parse('2026-04-12T08:06:00.000Z');
+    const tick2 = await proc.runTick();
+    assert.equal(tick2.dispatched, 0);
+    assert.equal(tick2.delivered, 0);
+    assert.deepEqual(sentEventIds, []);
+
+    // 5. New event after activation cutoff with valid opt-in IS sent normally
+    reader.tasks.push(
+      makeTask({
+        id: 'task_new_after_reenable',
+        displayCode: '9.2',
+        title: 'Task mới sau khi bật lại',
+        updatedAt: '2026-04-12T08:07:00.000Z',
+      })
+    );
+    reader.logsByTaskId.set('task_new_after_reenable', [
+      makeLog({
+        id: 'log_v1_tg_new002',
+        taskId: 'task_new_after_reenable',
+        action: 'create',
+        createdAt: '2026-04-12T08:07:00.000Z',
+      }),
+    ]);
+
+    clockMs = Date.parse('2026-04-12T08:08:00.000Z');
+    const tick3 = await proc.runTick();
+    assert.equal(tick3.delivered, 1);
+    assert.deepEqual(sentEventIds, [
+      'evt_task_task_new_after_reenable_log_v1_tg_new002',
+    ]);
+    assert.equal(store.hasProcessedEvent('evt_task_history_keep_001'), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('FIX 2 (in-flight race): In-flight retryable response does NOT write stale retry back after Admin disables notifications mid-request', async () => {
+  const { dir, filePath } = makeTempStateFile();
+  try {
+    let clockMs = Date.parse('2026-04-12T09:00:00.000Z');
+    const store = new TaskNotifierStateStore(filePath);
+    store.updateSettings(
+      { enabled: true, eventModes: { create: 'auto' } },
+      'uid_admin',
+      new Date(clockMs).toISOString()
+    );
+
+    const reader = new InMemoryFirestoreReader();
+    reader.tasks = [
+      makeTask({
+        id: 'task_inflight_1',
+        updatedAt: '2026-04-12T09:01:00.000Z',
+      }),
+      makeTask({
+        id: 'task_inflight_2',
+        updatedAt: '2026-04-12T09:01:05.000Z',
+      }),
+    ];
+    reader.logsByTaskId.set('task_inflight_1', [
+      makeLog({
+        id: 'log_v1_if1',
+        taskId: 'task_inflight_1',
+        action: 'create',
+        createdAt: '2026-04-12T09:01:00.000Z',
+      }),
+    ]);
+    reader.logsByTaskId.set('task_inflight_2', [
+      makeLog({
+        id: 'log_v1_if2',
+        taskId: 'task_inflight_2',
+        action: 'create',
+        createdAt: '2026-04-12T09:01:05.000Z',
+      }),
+    ]);
+
+    const dispatchedIds: string[] = [];
+    let procRef: TaskNotificationProcessor | null = null;
+    const mockFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as TaskNotificationEventPayload;
+      dispatchedIds.push(payload.eventId);
+
+      // Simulate Admin disabling master toggle WHILE request for task_inflight_1 is in-flight
+      clockMs = Date.parse('2026-04-12T09:02:00.000Z');
+      procRef?.updateSettings({ enabled: false }, 'uid_admin');
+
+      return new Response(
+        JSON.stringify({ ok: false, action: 'retry_scheduled', retryAfterSeconds: 30 }),
+        { status: 429, headers: { 'Retry-After': '30' } }
+      );
+    }) as typeof fetch;
+
+    const proc = new TaskNotificationProcessor({
+      stateStore: store,
+      reader,
+      serverEnvEnabled: true,
+      workerUrl: 'http://127.0.0.1:8787/internal/task-notify',
+      hmacSecret: 'task_secret_minimum_32_characters_long_001',
+      allowLoopbackWorkerForTest: true,
+      fetchImpl: mockFetch,
+      now: () => clockMs,
+    });
+    procRef = proc;
+
+    clockMs = Date.parse('2026-04-12T09:01:30.000Z');
+    const tick = await proc.runTick();
+
+    // Only task_inflight_1 was in-flight; task_inflight_2 MUST NOT be dispatched after disable
+    assert.deepEqual(dispatchedIds, ['evt_task_task_inflight_1_log_v1_if1']);
+    assert.equal(tick.skippedReason, 'admin_setting_disabled');
+    assert.equal(tick.retried, 0);
+    // In-flight 429 MUST NOT re-populate retryQueue after disable
+    assert.equal(store.getRetryQueue().length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('FIX 3: Bulk assign prefix log_assign_ is excluded even when assignee mode is AUTO, while normal assignee edits still notify', () => {
+  const task = makeTask({
+    id: 'task_bulk_01',
+    displayCode: '5.1',
+    assignees: ['Minh An'],
+    assigneeUids: ['uid_an'],
+  });
+  const memberNames = new Map([
+    ['uid_admin', 'Quốc Trần'],
+    ['uid_an', 'Minh An'],
+  ]);
+  const autoAssigneeSettings: TaskNotificationSettings = {
+    ...DEFAULT_TASK_NOTIFICATION_SETTINGS,
+    enabled: true,
+    activatedAt: '2026-04-12T00:00:00.000Z',
+    eventModes: {
+      ...DEFAULT_TASK_NOTIFICATION_EVENT_MODES,
+      assignee: 'auto',
+    },
+  };
+
+  // Bulk assign activity log produced by Admin bulk assignment tool -> MUST be excluded
+  const bulkLog = makeLog({
+    id: 'log_assign_m9x3ab_0',
+    taskId: 'task_bulk_01',
+    action: 'update',
+    summary: 'Người phụ trách: Minh An',
+    createdAt: '2026-04-12T01:00:00.000Z',
+  });
+  assert.equal(isExcludedTechnicalActivity(task, bulkLog.id), true);
+  assert.equal(
+    buildTaskNotificationFromActivityLog({
+      task,
+      log: bulkLog,
+      memberNamesByUid: memberNames,
+      settings: autoAssigneeSettings,
+    }),
+    null
+  );
+
+  // Normal single-task assignee change in TaskDetailDrawer under AUTO -> MUST notify
+  const normalAutoLog = makeLog({
+    id: 'log_v2_norm001',
+    taskId: 'task_bulk_01',
+    action: 'update',
+    summary: 'Người phụ trách: Minh An',
+    createdAt: '2026-04-12T01:05:00.000Z',
+  });
+  assert.equal(isExcludedTechnicalActivity(task, normalAutoLog.id), false);
+  const autoPayload = buildTaskNotificationFromActivityLog({
+    task,
+    log: normalAutoLog,
+    memberNamesByUid: memberNames,
+    settings: autoAssigneeSettings,
+  });
+  assert.ok(autoPayload);
+  assert.equal(autoPayload.changes.assigneesChanged, true);
+  assert.equal(autoPayload.changes.assigneesText, 'Minh An');
+
+  // Normal single-task assignee change under OPTIONAL with checkbox ticked -> MUST notify
+  const optionalAssigneeSettings: TaskNotificationSettings = {
+    ...DEFAULT_TASK_NOTIFICATION_SETTINGS,
+    enabled: true,
+    activatedAt: '2026-04-12T00:00:00.000Z',
+    eventModes: {
+      ...DEFAULT_TASK_NOTIFICATION_EVENT_MODES,
+      assignee: 'optional',
+    },
+  };
+  const normalOptionalOptInLog = makeLog({
+    id: 'log_v3_tg_norm002',
+    taskId: 'task_bulk_01',
+    action: 'update',
+    summary: 'Người phụ trách: Minh An',
+    createdAt: '2026-04-12T01:06:00.000Z',
+  });
+  const optionalPayload = buildTaskNotificationFromActivityLog({
+    task,
+    log: normalOptionalOptInLog,
+    memberNamesByUid: memberNames,
+    settings: optionalAssigneeSettings,
+  });
+  assert.ok(optionalPayload);
+  assert.equal(optionalPayload.changes.assigneesChanged, true);
+});
+

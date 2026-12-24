@@ -136,13 +136,15 @@ export function hasAnyOptionalEditEvent(
 }
 
 /**
- * Activity log ID prefixes produced by sandbox seed, official import, and UID migration.
- * These are technical operations and MUST NEVER trigger Telegram notifications.
+ * Activity log ID prefixes produced by sandbox seed, official import, UID migration,
+ * and Admin bulk task assignment.
+ * These are technical / bulk operations and MUST NEVER trigger per-task Telegram notifications.
  */
 export const EXCLUDED_ACTIVITY_LOG_PREFIXES = [
   'init_log_',
   'import_b2_',
   'log_xfer_',
+  'log_assign_',
 ] as const;
 
 const SUMMARY_SEPARATOR = ' · ';

@@ -383,7 +383,7 @@ export class TaskNotificationProcessor {
 
       const checkpointMs = Date.parse(checkpointIso);
 
-      // Step 1: Prune truly expired (>24h) retries first, then prioritize draining due retry backlog.
+      // Step 1: Prune expired (>24h) / pre-cutoff retries first, then prioritize draining due retry backlog.
       summary.prunedExpiredRetries += this.stateStore.pruneExpiredRetries(nowMs);
 
       const dueRetries = this.stateStore
@@ -391,12 +391,35 @@ export class TaskNotificationProcessor {
         .filter((item) => Date.parse(item.nextAttemptAtIso) <= nowMs);
 
       for (const retryItem of dueRetries) {
+        const preCheck = this.isEventAllowedByLiveSettings(retryItem.event);
+        if (!preCheck.allowed) {
+          this.stateStore.removeRetry(retryItem.event.eventId);
+          if (preCheck.reason === 'before_activation_cutoff') {
+            continue;
+          }
+          summary.skippedReason = preCheck.reason;
+          return summary;
+        }
         if (this.stateStore.hasProcessedEvent(retryItem.event.eventId)) {
           this.stateStore.removeRetry(retryItem.event.eventId);
           continue;
         }
-        summary.dispatched += 1;
-        await this.deliverWithRetryTracking(retryItem.event, retryItem.attempts, summary);
+        const retryRes = await this.deliverWithRetryTracking(
+          retryItem.event,
+          retryItem.attempts,
+          summary
+        );
+        if (retryRes.abortedDisabled) {
+          summary.skippedReason = 'admin_setting_disabled';
+          return summary;
+        }
+      }
+
+      if (!this.isProcessorLiveEnabled()) {
+        summary.skippedReason = !this.serverEnvEnabled
+          ? 'server_env_disabled'
+          : 'admin_setting_disabled';
+        return summary;
       }
 
       // Backpressure guard: if retry queue is still full after draining due retries,
@@ -447,6 +470,13 @@ export class TaskNotificationProcessor {
         }
 
         for (const task of pageItems) {
+          if (!this.isProcessorLiveEnabled()) {
+            taskScanAborted = true;
+            summary.skippedReason = !this.serverEnvEnabled
+              ? 'server_env_disabled'
+              : 'admin_setting_disabled';
+            break;
+          }
           if (seenTaskIds.has(task.id)) continue;
           seenTaskIds.add(task.id);
           summary.scannedTasks += 1;
@@ -473,6 +503,14 @@ export class TaskNotificationProcessor {
             const sortedLogs = [...logs].sort(compareLogsAsc);
 
             for (const log of sortedLogs) {
+              const liveSettings = this.stateStore.getSettings();
+              if (!this.serverEnvEnabled || !liveSettings.enabled) {
+                taskScanAborted = true;
+                summary.skippedReason = !this.serverEnvEnabled
+                  ? 'server_env_disabled'
+                  : 'admin_setting_disabled';
+                break;
+              }
               const logCreatedMs = log.createdAt ? Date.parse(log.createdAt) : NaN;
               if (!Number.isFinite(logCreatedMs)) continue;
               // Use >= so same-millisecond boundary events are never dropped;
@@ -486,7 +524,7 @@ export class TaskNotificationProcessor {
                 task,
                 log,
                 memberNamesByUid: memberNames,
-                settings,
+                settings: liveSettings,
               });
               if (!event) continue;
               if (
@@ -496,8 +534,12 @@ export class TaskNotificationProcessor {
                 continue;
               }
 
-              summary.dispatched += 1;
               const deliveryRes = await this.deliverWithRetryTracking(event, 0, summary);
+              if (deliveryRes.abortedDisabled) {
+                taskScanAborted = true;
+                summary.skippedReason = 'admin_setting_disabled';
+                break;
+              }
               if (deliveryRes.queueFull) {
                 // Retry queue just hit capacity; abort scan immediately without advancing
                 // checkpoint past this uncommitted task/event.
@@ -578,6 +620,15 @@ export class TaskNotificationProcessor {
           }
 
           for (const item of commentItems) {
+            const liveSettings = this.stateStore.getSettings();
+            if (!this.serverEnvEnabled || !liveSettings.enabled) {
+              commentScanAborted = true;
+              summary.skippedReason = !this.serverEnvEnabled
+                ? 'server_env_disabled'
+                : 'admin_setting_disabled';
+              break;
+            }
+
             const dedupeKey = `${item.taskId}:${item.log.id}`;
             if (seenCommentLogIds.has(dedupeKey)) continue;
             seenCommentLogIds.add(dedupeKey);
@@ -600,19 +651,31 @@ export class TaskNotificationProcessor {
             }
 
             if (task && !task.isTestRecord) {
+              const latestSettings = this.stateStore.getSettings();
+              if (!this.serverEnvEnabled || !latestSettings.enabled) {
+                commentScanAborted = true;
+                summary.skippedReason = !this.serverEnvEnabled
+                  ? 'server_env_disabled'
+                  : 'admin_setting_disabled';
+                break;
+              }
               const event = buildTaskNotificationFromActivityLog({
                 task,
                 log: item.log,
                 memberNamesByUid: memberNames,
-                settings,
+                settings: latestSettings,
               });
               if (
                 event &&
                 !this.stateStore.hasProcessedEvent(event.eventId) &&
                 !this.stateStore.hasPendingRetry(event.eventId)
               ) {
-                summary.dispatched += 1;
                 const deliveryRes = await this.deliverWithRetryTracking(event, 0, summary);
+                if (deliveryRes.abortedDisabled) {
+                  commentScanAborted = true;
+                  summary.skippedReason = 'admin_setting_disabled';
+                  break;
+                }
                 if (deliveryRes.queueFull) {
                   commentScanAborted = true;
                   summary.pausedForBacklog = true;
@@ -653,7 +716,7 @@ export class TaskNotificationProcessor {
         nextCheckpointMs = Math.max(taskWatermarkMs, commentWatermarkMs);
       }
 
-      if (nextCheckpointMs > checkpointMs) {
+      if (this.isProcessorLiveEnabled() && nextCheckpointMs > checkpointMs) {
         this.stateStore.setCheckpointIso(new Date(nextCheckpointMs).toISOString());
       }
 
@@ -663,30 +726,80 @@ export class TaskNotificationProcessor {
     }
   }
 
+  private isProcessorLiveEnabled(): boolean {
+    return this.serverEnvEnabled && this.stateStore.getSettings().enabled;
+  }
+
+  private isEventAllowedByLiveSettings(event: TaskNotificationEventPayload): {
+    allowed: boolean;
+    reason?: 'server_env_disabled' | 'admin_setting_disabled' | 'before_activation_cutoff';
+  } {
+    if (!this.serverEnvEnabled) {
+      return { allowed: false, reason: 'server_env_disabled' };
+    }
+    const liveSettings = this.stateStore.getSettings();
+    if (!liveSettings.enabled) {
+      return { allowed: false, reason: 'admin_setting_disabled' };
+    }
+    if (liveSettings.activatedAt) {
+      const activatedMs = Date.parse(liveSettings.activatedAt);
+      const occurredMs = Date.parse(event.occurredAtIso);
+      if (
+        Number.isFinite(activatedMs) &&
+        Number.isFinite(occurredMs) &&
+        occurredMs < activatedMs
+      ) {
+        return { allowed: false, reason: 'before_activation_cutoff' };
+      }
+    }
+    return { allowed: true };
+  }
+
   private async deliverWithRetryTracking(
     event: TaskNotificationEventPayload,
     priorAttempts: number,
     summary: TickSummary
-  ): Promise<{ queueFull: boolean }> {
+  ): Promise<{ queueFull: boolean; abortedDisabled: boolean }> {
+    const preCheck = this.isEventAllowedByLiveSettings(event);
+    if (!preCheck.allowed) {
+      this.stateStore.removeRetry(event.eventId);
+      return {
+        queueFull: false,
+        abortedDisabled: preCheck.reason !== 'before_activation_cutoff',
+      };
+    }
+
+    summary.dispatched += 1;
     const outcome = await this.sendToWorker(event);
 
     if (outcome.kind === 'delivered') {
       this.stateStore.markEventProcessed(event.eventId);
       summary.delivered += 1;
-      return { queueFull: false };
+      return { queueFull: false, abortedDisabled: false };
     }
 
     if (outcome.kind === 'delivery_unknown') {
       // NEVER blindly resend ambiguous Telegram outcomes.
       this.stateStore.markEventProcessed(event.eventId);
       summary.unknown += 1;
-      return { queueFull: false };
+      return { queueFull: false, abortedDisabled: false };
     }
 
     const consumeAttempt = outcome.consumeAttempt !== false;
     const nextAttempts = consumeAttempt ? priorAttempts + 1 : priorAttempts;
 
     if (outcome.kind === 'retryable' && nextAttempts < MAX_RETRY_ATTEMPTS) {
+      // Prevent an in-flight request from writing a stale retry back into retryQueue
+      // if Admin disabled notifications or raised the activation cutoff while awaiting Worker.
+      const postCheck = this.isEventAllowedByLiveSettings(event);
+      if (!postCheck.allowed) {
+        this.stateStore.removeRetry(event.eventId);
+        return {
+          queueFull: false,
+          abortedDisabled: postCheck.reason !== 'before_activation_cutoff',
+        };
+      }
+
       let delaySec: number;
       if (!consumeAttempt && outcome.retryAfterSeconds) {
         delaySec = outcome.retryAfterSeconds;
@@ -708,21 +821,25 @@ export class TaskNotificationProcessor {
           nextAttemptAtIso: new Date(this.now() + delaySec * 1000).toISOString(),
           lastErrorCode: outcome.errorCode,
         },
-        this.now()
+        this.now(),
+        { enforceActivationCutoff: true }
       );
       summary.prunedExpiredRetries += queueResult.prunedExpiredCount;
+      if (queueResult.discarded) {
+        return { queueFull: false, abortedDisabled: !this.isProcessorLiveEnabled() };
+      }
       if (queueResult.queueFull) {
         // Do NOT mark processed and do NOT evict valid retries — caller must pause & hold checkpoint.
-        return { queueFull: true };
+        return { queueFull: true, abortedDisabled: false };
       }
       summary.retried += 1;
-      return { queueFull: false };
+      return { queueFull: false, abortedDisabled: false };
     }
 
     // Permanent failure or max retry attempts exhausted
     this.stateStore.markEventProcessed(event.eventId);
     summary.failed += 1;
-    return { queueFull: false };
+    return { queueFull: false, abortedDisabled: false };
   }
 
   private async sendToWorker(
