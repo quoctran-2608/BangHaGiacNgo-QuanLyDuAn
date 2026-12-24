@@ -74,13 +74,18 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>
+): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
+      ...(extraHeaders ?? {}),
     },
   });
 }
@@ -508,7 +513,13 @@ export function createWorkerHandler(deps: WorkerRuntimeDeps = {}) {
             : outcome.action === 'retry_scheduled'
               ? 429
               : 502;
-        return jsonResponse(outcome, httpStatus);
+        const extraHeaders: Record<string, string> = {};
+        if (httpStatus === 429 && outcome.retryAfterSeconds != null) {
+          extraHeaders['Retry-After'] = String(
+            Math.max(5, Math.ceil(outcome.retryAfterSeconds))
+          );
+        }
+        return jsonResponse(outcome, httpStatus, extraHeaders);
       }
 
       return jsonResponse({ ok: false, errorCode: 'NOT_FOUND' }, 404);

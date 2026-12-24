@@ -6,18 +6,27 @@ import path from 'node:path';
 import type { Request, Response } from 'express';
 import type { ActivityLog, TaskItem } from '../../src/types/project.js';
 import {
+  buildCommentActivityLogId,
   buildTaskNotificationFromActivityLog,
+  buildVersionedActivityLogId,
   computeTaskUpdateDiff,
   DEFAULT_TASK_NOTIFICATION_SETTINGS,
+  isUserOptedInTelegramLogId,
   type TaskNotificationEventPayload,
   type TaskNotificationSettings,
 } from '../../shared/taskActivityEvents.js';
 import { TaskNotifierStateStore } from './stateStore.js';
 import {
+  DEFAULT_POLL_INTERVAL_MS,
+  parseTaskNotifierEnvConfig,
   TaskNotificationProcessor,
   validateTaskWorkerUrl,
 } from './processor.js';
-import type { TaskNotificationFirestoreReader } from './firestoreReader.js';
+import type {
+  FirestorePaginatedResult,
+  FirestorePaginationCursor,
+  TaskNotificationFirestoreReader,
+} from './firestoreReader.js';
 import { createTaskNotificationAdminHandlers } from './router.js';
 
 function makeTask(overrides: Partial<TaskItem> = {}): TaskItem {
@@ -66,6 +75,7 @@ function enabledSettings(
 ): TaskNotificationSettings {
   return {
     ...DEFAULT_TASK_NOTIFICATION_SETTINGS,
+    mode: 'auto',
     enabled: true,
     activatedAt: '2026-04-10T01:30:00.000Z',
     ...overrides,
@@ -419,7 +429,7 @@ test('Excludes seed, import, migration, test records, disabled settings, and old
     null
   );
 
-  // Disabled master flag
+  // Disabled master flag / mode
   assert.equal(
     buildTaskNotificationFromActivityLog({
       task: makeTask(),
@@ -429,7 +439,7 @@ test('Excludes seed, import, migration, test records, disabled settings, and old
         createdAt: '2026-04-10T03:00:00.000Z',
       }),
       memberNamesByUid,
-      settings: { ...settings, enabled: false },
+      settings: { ...settings, mode: 'off', enabled: false },
     }),
     null
   );
@@ -764,9 +774,474 @@ test('Admin Settings API enforces 401 unauthenticated, 403 non-admin, 400 invali
       assert.equal(mock.getStatus(), 200);
       const body = mock.getBody() as { settings: TaskNotificationSettings };
       assert.equal(body.settings.enabled, true);
+      assert.equal(body.settings.mode, 'auto');
       assert.equal(body.settings.notifyDueDate, false);
       assert.ok(body.settings.activatedAt);
     }
+
+    // 6. Admin PUT invalid mode -> 400
+    {
+      const mock = makeMockRes();
+      await handlers.handlePut(
+        {
+          headers: { authorization: 'Bearer admin_token' },
+          body: { mode: 'always' },
+        } as Request,
+        mock.res
+      );
+      assert.equal(mock.getStatus(), 400);
+    }
+
+    // 7. Admin PUT mode='optional' -> 200 and persisted
+    {
+      const mock = makeMockRes();
+      await handlers.handlePut(
+        {
+          headers: { authorization: 'Bearer admin_token' },
+          body: { mode: 'optional' },
+        } as Request,
+        mock.res
+      );
+      assert.equal(mock.getStatus(), 200);
+      const body = mock.getBody() as { settings: TaskNotificationSettings };
+      assert.equal(body.settings.mode, 'optional');
+      assert.equal(body.settings.enabled, true);
+    }
+
+    // 8. GET /api/notification-mode enforces 401 unauth, returns 'off' when serverEnvEnabled=false
+    {
+      const unauth = makeMockRes();
+      await handlers.handleGetMode({ headers: {} } as Request, unauth.res);
+      assert.equal(unauth.getStatus(), 401);
+
+      const memberMock = makeMockRes();
+      await handlers.handleGetMode(
+        { headers: { authorization: 'Bearer member_token' } } as Request,
+        memberMock.res
+      );
+      assert.equal(memberMock.getStatus(), 200);
+      const body = memberMock.getBody() as {
+        ok: boolean;
+        mode: string;
+        serverEnvEnabled: boolean;
+      };
+      assert.equal(body.ok, true);
+      assert.equal(body.serverEnvEnabled, false);
+      assert.equal(body.mode, 'off');
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// 4. OPTIONAL / AUTO / OFF MODES, ENV DEFAULTS & 3 RELIABILITY FIXES
+// ============================================================================
+
+test('Env defaults: 60s poll interval and safe zero-credential startup when TASK_NOTIFIER_ENABLED is unset/false', () => {
+  assert.equal(DEFAULT_POLL_INTERVAL_MS, 60_000);
+  const prevEnabled = process.env.TASK_NOTIFIER_ENABLED;
+  const prevPoll = process.env.TASK_NOTIFIER_POLL_INTERVAL_MS;
+  const prevSecret = process.env.TASK_NOTIFY_HMAC_SECRET;
+  try {
+    delete process.env.TASK_NOTIFIER_ENABLED;
+    delete process.env.TASK_NOTIFIER_POLL_INTERVAL_MS;
+    delete process.env.TASK_NOTIFY_HMAC_SECRET;
+
+    const cfg = parseTaskNotifierEnvConfig();
+    assert.equal(cfg.serverEnvEnabled, false);
+    assert.equal(cfg.pollIntervalMs, 60_000);
+    assert.equal(cfg.hmacSecret, '');
+  } finally {
+    if (prevEnabled === undefined) delete process.env.TASK_NOTIFIER_ENABLED;
+    else process.env.TASK_NOTIFIER_ENABLED = prevEnabled;
+    if (prevPoll === undefined) delete process.env.TASK_NOTIFIER_POLL_INTERVAL_MS;
+    else process.env.TASK_NOTIFIER_POLL_INTERVAL_MS = prevPoll;
+    if (prevSecret === undefined) delete process.env.TASK_NOTIFY_HMAC_SECRET;
+    else process.env.TASK_NOTIFY_HMAC_SECRET = prevSecret;
+  }
+});
+
+test('3 Modes (OFF / OPTIONAL / AUTO) + opt-in log ID helpers enforce explicit user opt-in in OPTIONAL mode', () => {
+  const memberNamesByUid = new Map([['uid_an', 'Minh An']]);
+
+  const optInCreateId = buildVersionedActivityLogId(1, 'abc123', { notifyTelegram: true });
+  const normalCreateId = buildVersionedActivityLogId(1, 'abc123', { notifyTelegram: false });
+  const optInCommentId = buildCommentActivityLogId('1710000', true);
+  const normalCommentId = buildCommentActivityLogId('1710000', false);
+
+  assert.equal(isUserOptedInTelegramLogId(optInCreateId), true);
+  assert.equal(isUserOptedInTelegramLogId(normalCreateId), false);
+  assert.equal(isUserOptedInTelegramLogId(optInCommentId), true);
+  assert.equal(isUserOptedInTelegramLogId(normalCommentId), false);
+  assert.equal(isUserOptedInTelegramLogId('init_log_tg_1'), false);
+  assert.equal(isUserOptedInTelegramLogId('import_b2_tg_1'), false);
+
+  // OFF mode -> never sends even when opted in
+  assert.equal(
+    buildTaskNotificationFromActivityLog({
+      task: makeTask(),
+      log: makeLog({ id: optInCreateId, action: 'create', summary: 'Tạo công việc mới' }),
+      memberNamesByUid,
+      settings: enabledSettings({ mode: 'off', enabled: false }),
+    }),
+    null
+  );
+
+  // OPTIONAL mode: unchecked create -> NOT sent; checked create -> SENT
+  const optionalSettings = enabledSettings({ mode: 'optional', notifyComment: true });
+  assert.equal(
+    buildTaskNotificationFromActivityLog({
+      task: makeTask(),
+      log: makeLog({ id: normalCreateId, action: 'create', summary: 'Tạo công việc mới' }),
+      memberNamesByUid,
+      settings: optionalSettings,
+    }),
+    null
+  );
+  const optedInCreate = buildTaskNotificationFromActivityLog({
+    task: makeTask(),
+    log: makeLog({ id: optInCreateId, action: 'create', summary: 'Tạo công việc mới' }),
+    memberNamesByUid,
+    settings: optionalSettings,
+  });
+  assert.equal(optedInCreate?.eventKind, 'created');
+
+  // OPTIONAL mode: user explicitly checks Telegram on a minor edit (e.g. nextStep/notes) -> SENT with summaryNote
+  const optedInMinor = buildTaskNotificationFromActivityLog({
+    task: makeTask(),
+    log: makeLog({
+      id: buildVersionedActivityLogId(2, 'xyz', { notifyTelegram: true }),
+      action: 'update',
+      summary: 'Cập nhật bước tiếp theo (liên hệ test@example.com)',
+    }),
+    memberNamesByUid,
+    settings: optionalSettings,
+  });
+  assert.equal(optedInMinor?.eventKind, 'updated');
+  assert.ok(optedInMinor?.changes.summaryNote?.includes('Cập nhật bước tiếp theo'));
+  assert.equal(optedInMinor?.changes.summaryNote?.includes('@'), false);
+
+  // OPTIONAL mode: comment unchecked -> NOT sent; checked -> SENT
+  assert.equal(
+    buildTaskNotificationFromActivityLog({
+      task: makeTask(),
+      log: makeLog({ id: normalCommentId, action: 'comment', summary: 'Góp ý mới' }),
+      memberNamesByUid,
+      settings: optionalSettings,
+    }),
+    null
+  );
+  const optedInComment = buildTaskNotificationFromActivityLog({
+    task: makeTask(),
+    log: makeLog({ id: optInCommentId, action: 'comment', summary: 'Góp ý mới' }),
+    memberNamesByUid,
+    settings: optionalSettings,
+  });
+  assert.equal(optedInComment?.eventKind, 'commented');
+});
+
+test('Bug Fix #1 (HTTP 429 Retry): honors Retry-After and does NOT drop or burn attempts on Worker retry_backoff_active', async () => {
+  const { dir, filePath } = makeTempStateFile();
+  try {
+    let clockMs = Date.parse('2026-04-10T04:00:00.000Z');
+    const reader = new InMemoryFirestoreReader();
+    const store = new TaskNotifierStateStore(filePath);
+    store.updateSettings({ mode: 'auto' }, 'uid_admin', '2026-04-10T03:50:00.000Z');
+
+    reader.tasks = [
+      makeTask({ id: 'task_429', updatedAt: '2026-04-10T03:55:00.000Z' }),
+    ];
+    reader.logsByTaskId.set('task_429', [
+      makeLog({
+        id: 'log_v1_429',
+        taskId: 'task_429',
+        action: 'create',
+        createdAt: '2026-04-10T03:55:00.000Z',
+      }),
+    ]);
+
+    let callCount = 0;
+    const mockFetch = (async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        // First dispatch hits Telegram 429 -> Worker responds 429 + Retry-After: 45
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            action: 'retry_scheduled',
+            deliveryStatus: 'retry_pending',
+            retryAfterSeconds: 45,
+            errorCode: 'TELEGRAM_RATE_LIMITED_429',
+          }),
+          { status: 429, headers: { 'Retry-After': '45' } }
+        );
+      }
+      if (callCount === 2) {
+        // Early poll while Worker DO backoff is still active -> must NOT mark delivered or burn attempts
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            action: 'retry_scheduled',
+            claimReason: 'retry_backoff_active',
+            deliveryStatus: 'retry_pending',
+            retryAfterSeconds: 20,
+          }),
+          { status: 429, headers: { 'Retry-After': '20' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: true, action: 'sent', deliveryStatus: 'sent' }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const proc = new TaskNotificationProcessor({
+      stateStore: store,
+      reader,
+      serverEnvEnabled: true,
+      workerUrl: 'http://127.0.0.1:8787/internal/task-notify',
+      hmacSecret: 'task_secret_minimum_32_characters_long_001',
+      allowLoopbackWorkerForTest: true,
+      fetchImpl: mockFetch,
+      now: () => clockMs,
+    });
+
+    // Tick 1: scheduled for +45s (honoring Retry-After)
+    const tick1 = await proc.runTick();
+    assert.equal(tick1.retried, 1);
+    assert.equal(tick1.delivered, 0);
+    assert.equal(store.hasProcessedEvent('evt_task_task_429_log_v1_429'), false);
+    const queued1 = store.getRetryQueue();
+    assert.equal(queued1.length, 1);
+    assert.equal(queued1[0].attempts, 1);
+    assert.equal(Date.parse(queued1[0].nextAttemptAtIso), clockMs + 45_000);
+
+    // Tick 2 at +45s: Worker responds retry_backoff_active (20s remaining) -> attempts stays 1!
+    clockMs += 45_000;
+    const tick2 = await proc.runTick();
+    assert.equal(tick2.retried, 1);
+    assert.equal(tick2.delivered, 0);
+    assert.equal(store.hasProcessedEvent('evt_task_task_429_log_v1_429'), false);
+    const queued2 = store.getRetryQueue();
+    assert.equal(queued2.length, 1);
+    assert.equal(queued2[0].attempts, 1);
+    assert.equal(Date.parse(queued2[0].nextAttemptAtIso), clockMs + 20_000);
+
+    // Tick 3 at +20s: succeeds and marks processed!
+    clockMs += 20_000;
+    const tick3 = await proc.runTick();
+    assert.equal(tick3.delivered, 1);
+    assert.equal(store.getRetryQueue().length, 0);
+    assert.equal(store.hasProcessedEvent('evt_task_task_429_log_v1_429'), true);
+    assert.equal(callCount, 3);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Bug Fix #2 (Checkpoint & Pagination): paginates >50 tasks with equal-timestamp boundary, includes same-ms logs, and preserves checkpoint on mid-tick error', async () => {
+  const { dir, filePath } = makeTempStateFile();
+  try {
+    const baseMs = Date.parse('2026-04-10T05:00:00.000Z');
+    const store = new TaskNotifierStateStore(filePath);
+    store.updateSettings({ mode: 'auto' }, 'uid_admin', new Date(baseMs).toISOString());
+
+    // Build 62 tasks; tasks 48..52 share the EXACT SAME updatedAt timestamp across the 50-item page boundary!
+    const allTasks: TaskItem[] = [];
+    const logsMap = new Map<string, ActivityLog[]>();
+    const tieIso = new Date(baseMs + 50_000).toISOString();
+
+    for (let i = 0; i < 62; i += 1) {
+      const id = `task_${String(i).padStart(3, '0')}`;
+      // Task 0 has exact same timestamp as checkpointIso (baseMs) to test >= boundary
+      const updatedIso =
+        i === 0
+          ? new Date(baseMs).toISOString()
+          : i >= 48 && i <= 52
+          ? tieIso
+          : new Date(baseMs + i * 1000).toISOString();
+      allTasks.push(makeTask({ id, displayCode: `B.${i}`, updatedAt: updatedIso }));
+      logsMap.set(id, [
+        makeLog({
+          id: `log_v1_${id}`,
+          taskId: id,
+          action: 'create',
+          createdAt: updatedIso,
+        }),
+      ]);
+    }
+
+    let failTaskId: string | null = 'task_051';
+    const pagedReader: TaskNotificationFirestoreReader = {
+      ready: true,
+      async listTasksUpdatedSince(sinceIso: string): Promise<TaskItem[]> {
+        return allTasks.filter((t) => (t.updatedAt ?? '') >= sinceIso);
+      },
+      async listTasksUpdatedSincePage(
+        sinceIso: string,
+        limit = 50,
+        cursor: FirestorePaginationCursor | null = null
+      ): Promise<FirestorePaginatedResult<TaskItem>> {
+        const sorted = allTasks
+          .filter((t) => (t.updatedAt ?? '') >= sinceIso)
+          .sort((a, b) => {
+            const cmp = (a.updatedAt ?? '').localeCompare(b.updatedAt ?? '');
+            return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
+          });
+        const filtered = cursor
+          ? sorted.filter((t) => {
+              const cmp = (t.updatedAt ?? '').localeCompare(cursor.timestampIso);
+              if (cmp > 0) return true;
+              if (cmp < 0) return false;
+              return `projects/p/databases/d/documents/tasks/${t.id}` > cursor.documentName;
+            })
+          : sorted;
+        const pageItems = filtered.slice(0, limit);
+        const hasMore = filtered.length > limit;
+        const last = pageItems[pageItems.length - 1];
+        return {
+          items: pageItems,
+          hasMore,
+          nextCursor:
+            hasMore && last?.updatedAt
+              ? {
+                  timestampIso: last.updatedAt,
+                  documentName: `projects/p/databases/d/documents/tasks/${last.id}`,
+                }
+              : null,
+        };
+      },
+      async listTaskActivityLogs(taskId: string): Promise<ActivityLog[]> {
+        if (taskId === failTaskId) {
+          throw new Error('Simulated transient Firestore read error');
+        }
+        return logsMap.get(taskId) ?? [];
+      },
+      async listRecentCommentActivityLogs() {
+        return [];
+      },
+      async getTaskById(taskId: string) {
+        return allTasks.find((t) => t.id === taskId) ?? null;
+      },
+      async getMemberDisplayNames() {
+        return new Map([['uid_an', 'Minh An']]);
+      },
+    };
+
+    const deliveredIds = new Set<string>();
+    const mockFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as TaskNotificationEventPayload;
+      assert.equal(deliveredIds.has(payload.eventId), false, `Duplicate send: ${payload.eventId}`);
+      deliveredIds.add(payload.eventId);
+      return new Response(JSON.stringify({ ok: true, action: 'sent' }), { status: 200 });
+    }) as typeof fetch;
+
+    const proc = new TaskNotificationProcessor({
+      stateStore: store,
+      reader: pagedReader,
+      serverEnvEnabled: true,
+      workerUrl: 'http://127.0.0.1:8787/internal/task-notify',
+      hmacSecret: 'task_secret_minimum_32_characters_long_001',
+      allowLoopbackWorkerForTest: true,
+      fetchImpl: mockFetch,
+      now: () => baseMs + 120_000,
+    });
+
+    // Tick 1: fails mid-way on task_051 (page 2, sharing tieIso with 48..52).
+    // Tasks 0..50 (51 tasks) delivered; checkpoint MUST NOT skip task_051!
+    const tick1 = await proc.runTick();
+    assert.equal(tick1.delivered, 51);
+    assert.equal(deliveredIds.has('evt_task_task_000_log_v1_task_000'), true);
+    assert.equal(deliveredIds.has('evt_task_task_050_log_v1_task_050'), true);
+    assert.equal(deliveredIds.has('evt_task_task_051_log_v1_task_051'), false);
+
+    // Tick 2: transient error cleared -> recovers task_051..task_061 (11 remaining) with ZERO duplicates!
+    failTaskId = null;
+    const tick2 = await proc.runTick();
+    assert.equal(tick2.delivered, 11);
+    assert.equal(deliveredIds.size, 62);
+    assert.equal(deliveredIds.has('evt_task_task_051_log_v1_task_051'), true);
+    assert.equal(deliveredIds.has('evt_task_task_061_log_v1_task_061'), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Bug Fix #3 (Retry Queue Overflow): prunes expired items, tracks droppedRetryCount, and prevents evicted-item oscillation', async () => {
+  const { dir, filePath } = makeTempStateFile();
+  try {
+    const nowMs = Date.parse('2026-04-10T06:00:00.000Z');
+    const store = new TaskNotifierStateStore(filePath, { maxRetryQueueItems: 3 });
+    store.updateSettings({ mode: 'auto' }, 'uid_admin', '2026-04-10T05:50:00.000Z');
+
+    const reader = new InMemoryFirestoreReader();
+    const taskIds = ['task_ov_1', 'task_ov_2', 'task_ov_3', 'task_ov_4'];
+    reader.tasks = taskIds.map((id, idx) =>
+      makeTask({
+        id,
+        updatedAt: new Date(Date.parse('2026-04-10T05:51:00.000Z') + idx * 1000).toISOString(),
+      })
+    );
+    for (let idx = 0; idx < taskIds.length; idx += 1) {
+      const id = taskIds[idx];
+      reader.logsByTaskId.set(id, [
+        makeLog({
+          id: `log_v1_${id}`,
+          taskId: id,
+          action: 'create',
+          createdAt: new Date(
+            Date.parse('2026-04-10T05:51:00.000Z') + idx * 1000
+          ).toISOString(),
+        }),
+      ]);
+    }
+
+    const mockFetch = (async () => {
+      return new Response(
+        JSON.stringify({ ok: false, action: 'retry_scheduled', retryAfterSeconds: 60 }),
+        { status: 429, headers: { 'Retry-After': '60' } }
+      );
+    }) as typeof fetch;
+
+    const proc = new TaskNotificationProcessor({
+      stateStore: store,
+      reader,
+      serverEnvEnabled: true,
+      workerUrl: 'http://127.0.0.1:8787/internal/task-notify',
+      hmacSecret: 'task_secret_minimum_32_characters_long_001',
+      allowLoopbackWorkerForTest: true,
+      fetchImpl: mockFetch,
+      now: () => nowMs,
+    });
+
+    const tick = await proc.runTick();
+    assert.equal(tick.retried, 4);
+    assert.equal(tick.overflowDropped, 1);
+
+    // Queue remains strictly bounded at 3; oldest event was evicted & marked processed (no oscillation!)
+    const queue = store.getRetryQueue();
+    assert.equal(queue.length, 3);
+    assert.equal(
+      queue.some((q) => q.event.eventId === 'evt_task_task_ov_1_log_v1_task_ov_1'),
+      false
+    );
+    assert.equal(
+      store.hasProcessedEvent('evt_task_task_ov_1_log_v1_task_ov_1'),
+      true
+    );
+
+    const status = proc.getRuntimeStatus();
+    assert.equal(status.droppedRetryCount, 1);
+    assert.equal(status.lastRetryOverflowAtIso, new Date(nowMs).toISOString());
+
+    // Re-running with same state persisted on disk preserves overflow count and does not re-queue evicted event
+    const reloaded = new TaskNotifierStateStore(filePath, { maxRetryQueueItems: 3 });
+    assert.equal(reloaded.getOverflowStats().droppedRetryCount, 1);
+    assert.equal(
+      reloaded.hasProcessedEvent('evt_task_task_ov_1_log_v1_task_ov_1'),
+      true
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

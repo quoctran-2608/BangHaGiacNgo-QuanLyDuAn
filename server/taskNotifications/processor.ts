@@ -1,30 +1,42 @@
 import crypto from 'node:crypto';
 import {
   buildTaskNotificationFromActivityLog,
+  resolveEffectiveNotificationMode,
   type TaskNotificationEventPayload,
+  type TaskNotificationMode,
   type TaskNotificationSettings,
 } from '../../shared/taskActivityEvents.js';
-import type { TaskNotificationFirestoreReader } from './firestoreReader.js';
+import type {
+  FirestorePaginationCursor,
+  TaskNotificationFirestoreReader,
+} from './firestoreReader.js';
 import type { TaskNotifierStateStore } from './stateStore.js';
 
 export const DEFAULT_TASK_NOTIFY_WORKER_URL =
   'https://tbhgn-notifier-worker.tieuphongdaonhan01051974.workers.dev/internal/task-notify';
 
-const DEFAULT_POLL_INTERVAL_MS = 45_000;
+export const DEFAULT_POLL_INTERVAL_MS = 60_000;
 const MIN_POLL_INTERVAL_MS = 15_000;
 const MAX_POLL_INTERVAL_MS = 300_000;
 const WORKER_TIMEOUT_MS = 10_000;
 const MAX_RETRY_ATTEMPTS = 3;
 const RETRY_BACKOFF_SECONDS = [30, 120, 300] as const;
+const MIN_RETRY_AFTER_SECONDS = 5;
+const MAX_RETRY_AFTER_SECONDS = 3_600;
+const PAGE_SIZE = 50;
+const MAX_PAGES_PER_TICK = 5;
 
 export interface TaskNotifierRuntimeStatus {
   serverEnvEnabled: boolean;
+  mode: TaskNotificationMode;
   workerConfigured: boolean;
   firestoreBridgeReady: boolean;
   statePersisted: boolean;
   pollIntervalMs: number;
   checkpointIso: string | null;
   pendingRetries: number;
+  droppedRetryCount: number;
+  lastRetryOverflowAtIso: string | null;
 }
 
 export interface TaskNotificationProcessorOptions {
@@ -43,6 +55,7 @@ export interface WorkerSendOutcome {
   kind: 'delivered' | 'retryable' | 'delivery_unknown' | 'permanent';
   errorCode: string | null;
   retryAfterSeconds?: number;
+  consumeAttempt?: boolean;
 }
 
 export function validateTaskWorkerUrl(
@@ -84,6 +97,52 @@ function signTaskNotifyHmac(
 ): string {
   const canonical = [timestamp, nonce, 'POST', pathname, bodyText].join('.');
   return crypto.createHmac('sha256', secret).update(canonical, 'utf8').digest('hex');
+}
+
+function clampRetryAfterSeconds(rawSeconds: number): number {
+  return Math.min(
+    MAX_RETRY_AFTER_SECONDS,
+    Math.max(MIN_RETRY_AFTER_SECONDS, Math.ceil(rawSeconds))
+  );
+}
+
+function extractRetryAfterSeconds(
+  parsed: Record<string, unknown> | null,
+  retryAfterHeader: string | null,
+  nowMs: number
+): number | undefined {
+  if (
+    typeof parsed?.retryAfterSeconds === 'number' &&
+    Number.isFinite(parsed.retryAfterSeconds) &&
+    parsed.retryAfterSeconds > 0
+  ) {
+    return clampRetryAfterSeconds(parsed.retryAfterSeconds);
+  }
+  if (typeof parsed?.nextRetryAt === 'string') {
+    const nextMs = Date.parse(parsed.nextRetryAt);
+    if (Number.isFinite(nextMs)) {
+      const diffSec = (nextMs - nowMs) / 1000;
+      if (diffSec > 0) {
+        return clampRetryAfterSeconds(diffSec);
+      }
+      return MIN_RETRY_AFTER_SECONDS;
+    }
+  }
+  if (retryAfterHeader) {
+    const trimmed = retryAfterHeader.trim();
+    const numeric = Number.parseInt(trimmed, 10);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return clampRetryAfterSeconds(numeric);
+    }
+    const dateMs = Date.parse(trimmed);
+    if (Number.isFinite(dateMs)) {
+      const diffSec = (dateMs - nowMs) / 1000;
+      if (diffSec > 0) {
+        return clampRetryAfterSeconds(diffSec);
+      }
+    }
+  }
+  return undefined;
 }
 
 export function parseTaskNotifierEnvConfig(): {
@@ -134,13 +193,14 @@ export interface TickSummary {
   retried: number;
   unknown: number;
   failed: number;
+  overflowDropped: number;
 }
 
 /**
  * Lightweight, self-contained background processor integrated into Express.
  * - Strictly single-flight (no overlapping ticks).
  * - Never crashes Express on Firestore/Worker/Telegram outages.
- * - Default OFF until server env + Admin toggle + credentials are all active.
+ * - Default OFF until server env + Admin mode (OPTIONAL/AUTO) + credentials are active.
  */
 export class TaskNotificationProcessor {
   private readonly stateStore: TaskNotifierStateStore;
@@ -170,14 +230,19 @@ export class TaskNotificationProcessor {
   }
 
   getRuntimeStatus(): TaskNotifierRuntimeStatus {
+    const settings = this.stateStore.getSettings();
+    const overflow = this.stateStore.getOverflowStats();
     return {
       serverEnvEnabled: this.serverEnvEnabled,
+      mode: resolveEffectiveNotificationMode(settings),
       workerConfigured: this.hmacSecret.length >= 16,
       firestoreBridgeReady: this.reader.ready,
       statePersisted: this.stateStore.isPersisted,
       pollIntervalMs: this.pollIntervalMs,
       checkpointIso: this.stateStore.getCheckpointIso(),
       pendingRetries: this.stateStore.getRetryQueue().length,
+      droppedRetryCount: overflow.droppedRetryCount,
+      lastRetryOverflowAtIso: overflow.lastRetryOverflowAtIso,
     };
   }
 
@@ -229,6 +294,7 @@ export class TaskNotificationProcessor {
         retried: 0,
         unknown: 0,
         failed: 0,
+        overflowDropped: 0,
       };
     }
 
@@ -240,11 +306,13 @@ export class TaskNotificationProcessor {
       retried: 0,
       unknown: 0,
       failed: 0,
+      overflowDropped: 0,
     };
 
     try {
       const settings = this.stateStore.getSettings();
-      if (!this.serverEnvEnabled || !settings.enabled) {
+      const effectiveMode = resolveEffectiveNotificationMode(settings);
+      if (!this.serverEnvEnabled || effectiveMode === 'off') {
         summary.skippedReason = !this.serverEnvEnabled
           ? 'server_env_disabled'
           : 'admin_setting_disabled';
@@ -272,6 +340,8 @@ export class TaskNotificationProcessor {
         return summary;
       }
 
+      const checkpointMs = Date.parse(checkpointIso);
+
       // Step 1: Process due items in retry queue first
       const dueRetries = this.stateStore
         .getRetryQueue()
@@ -286,73 +356,216 @@ export class TaskNotificationProcessor {
         await this.deliverWithRetryTracking(retryItem.event, retryItem.attempts, summary);
       }
 
-      // Step 2: Query newly updated tasks since checkpointIso
+      // Step 2: Paginated scan of tasks updated at or after checkpointIso
       const memberNames = await this.reader.getMemberDisplayNames();
-      const updatedTasks = await this.reader.listTasksUpdatedSince(checkpointIso, 50);
-      summary.scannedTasks = updatedTasks.length;
+      const seenTaskIds = new Set<string>();
+      let taskWatermarkMs = checkpointMs;
+      let taskScanAborted = false;
+      let taskCapHit = false;
+      let taskCursor: FirestorePaginationCursor | null = null;
 
-      let latestSeenMs = Date.parse(checkpointIso);
+      for (let pageIndex = 0; pageIndex < MAX_PAGES_PER_TICK; pageIndex += 1) {
+        let pageItems: Awaited<ReturnType<TaskNotificationFirestoreReader['listTasksUpdatedSince']>>;
+        let hasMore = false;
+        let nextCursor: FirestorePaginationCursor | null = null;
 
-      for (const task of updatedTasks) {
-        const taskUpdatedMs = task.updatedAt ? Date.parse(task.updatedAt) : NaN;
-        if (Number.isFinite(taskUpdatedMs) && taskUpdatedMs > latestSeenMs) {
-          latestSeenMs = taskUpdatedMs;
+        try {
+          if (this.reader.listTasksUpdatedSincePage) {
+            const page = await this.reader.listTasksUpdatedSincePage(
+              checkpointIso,
+              PAGE_SIZE,
+              taskCursor
+            );
+            pageItems = page.items;
+            hasMore = page.hasMore;
+            nextCursor = page.nextCursor;
+          } else {
+            pageItems = await this.reader.listTasksUpdatedSince(checkpointIso, PAGE_SIZE);
+          }
+        } catch (err) {
+          taskScanAborted = true;
+          console.warn(
+            '[TBHGN TaskNotifier] Task page query interrupted:',
+            err instanceof Error ? err.message : 'unknown'
+          );
+          break;
         }
-        if (task.isTestRecord) continue;
 
-        const logs = await this.reader.listTaskActivityLogs(task.id, 30);
-        for (const log of logs) {
-          const logCreatedMs = log.createdAt ? Date.parse(log.createdAt) : NaN;
-          if (!Number.isFinite(logCreatedMs)) continue;
-          if (logCreatedMs <= Date.parse(checkpointIso)) continue;
-          if (logCreatedMs > latestSeenMs) {
-            latestSeenMs = logCreatedMs;
+        for (const task of pageItems) {
+          if (seenTaskIds.has(task.id)) continue;
+          seenTaskIds.add(task.id);
+          summary.scannedTasks += 1;
+
+          const taskUpdatedMs = task.updatedAt ? Date.parse(task.updatedAt) : NaN;
+          let taskMaxLogMs = Number.isFinite(taskUpdatedMs) ? taskUpdatedMs : NaN;
+
+          if (!task.isTestRecord) {
+            let logs: Awaited<ReturnType<TaskNotificationFirestoreReader['listTaskActivityLogs']>>;
+            try {
+              logs = await this.reader.listTaskActivityLogs(task.id, 30);
+            } catch (err) {
+              // Stop immediately without advancing checkpoint past the failed task.
+              taskScanAborted = true;
+              console.warn(
+                `[TBHGN TaskNotifier] Activity logs read interrupted for task ${task.id}:`,
+                err instanceof Error ? err.message : 'unknown'
+              );
+              break;
+            }
+
+            for (const log of logs) {
+              const logCreatedMs = log.createdAt ? Date.parse(log.createdAt) : NaN;
+              if (!Number.isFinite(logCreatedMs)) continue;
+              // Use >= so same-millisecond boundary events are never dropped;
+              // processedEventIds + Worker SQLite DO prevent duplicate sends.
+              if (logCreatedMs < checkpointMs) continue;
+              if (!Number.isFinite(taskMaxLogMs) || logCreatedMs > taskMaxLogMs) {
+                taskMaxLogMs = logCreatedMs;
+              }
+
+              const event = buildTaskNotificationFromActivityLog({
+                task,
+                log,
+                memberNamesByUid: memberNames,
+                settings,
+              });
+              if (!event) continue;
+              if (this.stateStore.hasProcessedEvent(event.eventId)) continue;
+
+              summary.dispatched += 1;
+              await this.deliverWithRetryTracking(event, 0, summary);
+            }
           }
 
-          const event = buildTaskNotificationFromActivityLog({
-            task,
-            log,
-            memberNamesByUid: memberNames,
-            settings,
-          });
-          if (!event) continue;
-          if (this.stateStore.hasProcessedEvent(event.eventId)) continue;
+          if (taskScanAborted) {
+            break;
+          }
 
-          summary.dispatched += 1;
-          await this.deliverWithRetryTracking(event, 0, summary);
+          // Advance watermark only after the task's logs have been completely processed.
+          if (Number.isFinite(taskMaxLogMs) && taskMaxLogMs > taskWatermarkMs) {
+            taskWatermarkMs = taskMaxLogMs;
+          }
+        }
+
+        if (taskScanAborted) {
+          break;
+        }
+        if (!hasMore || !nextCursor) {
+          break;
+        }
+        if (pageIndex === MAX_PAGES_PER_TICK - 1) {
+          taskCapHit = true;
+          break;
+        }
+        taskCursor = nextCursor;
+      }
+
+      // Step 3: Optional comment notifications (only when task scan completed cleanly)
+      let commentWatermarkMs = checkpointMs;
+      let commentScanAborted = false;
+      let commentCapHit = false;
+
+      if (settings.notifyComment && !taskScanAborted && !taskCapHit) {
+        let commentCursor: FirestorePaginationCursor | null = null;
+        const seenCommentLogIds = new Set<string>();
+
+        for (let pageIndex = 0; pageIndex < MAX_PAGES_PER_TICK; pageIndex += 1) {
+          let commentItems: Array<{ taskId: string; log: Awaited<ReturnType<TaskNotificationFirestoreReader['listTaskActivityLogs']>>[number] }>;
+          let hasMore = false;
+          let nextCursor: FirestorePaginationCursor | null = null;
+
+          try {
+            if (this.reader.listRecentCommentActivityLogsPage) {
+              const page = await this.reader.listRecentCommentActivityLogsPage(
+                checkpointIso,
+                PAGE_SIZE,
+                commentCursor
+              );
+              commentItems = page.items;
+              hasMore = page.hasMore;
+              nextCursor = page.nextCursor;
+            } else {
+              commentItems = await this.reader.listRecentCommentActivityLogs(
+                checkpointIso,
+                30
+              );
+            }
+          } catch (err) {
+            commentScanAborted = true;
+            console.warn(
+              '[TBHGN TaskNotifier] Comment page query interrupted:',
+              err instanceof Error ? err.message : 'unknown'
+            );
+            break;
+          }
+
+          for (const item of commentItems) {
+            const dedupeKey = `${item.taskId}:${item.log.id}`;
+            if (seenCommentLogIds.has(dedupeKey)) continue;
+            seenCommentLogIds.add(dedupeKey);
+
+            const logCreatedMs = item.log.createdAt ? Date.parse(item.log.createdAt) : NaN;
+            if (Number.isFinite(logCreatedMs) && logCreatedMs < checkpointMs) {
+              continue;
+            }
+
+            let task: Awaited<ReturnType<TaskNotificationFirestoreReader['getTaskById']>>;
+            try {
+              task = await this.reader.getTaskById(item.taskId);
+            } catch (err) {
+              commentScanAborted = true;
+              console.warn(
+                `[TBHGN TaskNotifier] Task read interrupted for comment on ${item.taskId}:`,
+                err instanceof Error ? err.message : 'unknown'
+              );
+              break;
+            }
+
+            if (task && !task.isTestRecord) {
+              const event = buildTaskNotificationFromActivityLog({
+                task,
+                log: item.log,
+                memberNamesByUid: memberNames,
+                settings,
+              });
+              if (event && !this.stateStore.hasProcessedEvent(event.eventId)) {
+                summary.dispatched += 1;
+                await this.deliverWithRetryTracking(event, 0, summary);
+              }
+            }
+
+            if (Number.isFinite(logCreatedMs) && logCreatedMs > commentWatermarkMs) {
+              commentWatermarkMs = logCreatedMs;
+            }
+          }
+
+          if (commentScanAborted) {
+            break;
+          }
+          if (!hasMore || !nextCursor) {
+            break;
+          }
+          if (pageIndex === MAX_PAGES_PER_TICK - 1) {
+            commentCapHit = true;
+            break;
+          }
+          commentCursor = nextCursor;
         }
       }
 
-      // Step 3: Optional comment notifications (disabled by default)
-      if (settings.notifyComment) {
-        const recentComments = await this.reader.listRecentCommentActivityLogs(
-          checkpointIso,
-          30
-        );
-        for (const item of recentComments) {
-          const logCreatedMs = item.log.createdAt ? Date.parse(item.log.createdAt) : NaN;
-          if (Number.isFinite(logCreatedMs) && logCreatedMs > latestSeenMs) {
-            latestSeenMs = logCreatedMs;
-          }
-          const task = await this.reader.getTaskById(item.taskId);
-          if (!task || task.isTestRecord) continue;
-
-          const event = buildTaskNotificationFromActivityLog({
-            task,
-            log: item.log,
-            memberNamesByUid: memberNames,
-            settings,
-          });
-          if (!event) continue;
-          if (this.stateStore.hasProcessedEvent(event.eventId)) continue;
-
-          summary.dispatched += 1;
-          await this.deliverWithRetryTracking(event, 0, summary);
-        }
+      // Compute safe checkpoint advance without skipping failed or unpaginated items.
+      let nextCheckpointMs = checkpointMs;
+      if (taskScanAborted || taskCapHit) {
+        nextCheckpointMs = taskWatermarkMs;
+      } else if (settings.notifyComment && (commentScanAborted || commentCapHit)) {
+        // Keep checkpoint at or before the comment watermark so remaining comments are not skipped.
+        nextCheckpointMs = Math.min(taskWatermarkMs, commentWatermarkMs);
+      } else {
+        nextCheckpointMs = Math.max(taskWatermarkMs, commentWatermarkMs);
       }
 
-      if (latestSeenMs > Date.parse(checkpointIso)) {
-        this.stateStore.setCheckpointIso(new Date(latestSeenMs).toISOString());
+      if (nextCheckpointMs > checkpointMs) {
+        this.stateStore.setCheckpointIso(new Date(nextCheckpointMs).toISOString());
       }
 
       return summary;
@@ -381,22 +594,39 @@ export class TaskNotificationProcessor {
       return;
     }
 
-    const nextAttempts = priorAttempts + 1;
+    const consumeAttempt = outcome.consumeAttempt !== false;
+    const nextAttempts = consumeAttempt ? priorAttempts + 1 : priorAttempts;
+
     if (outcome.kind === 'retryable' && nextAttempts < MAX_RETRY_ATTEMPTS) {
-      const backoffIdx = Math.min(
-        nextAttempts - 1,
-        RETRY_BACKOFF_SECONDS.length - 1
+      let delaySec: number;
+      if (!consumeAttempt && outcome.retryAfterSeconds) {
+        delaySec = outcome.retryAfterSeconds;
+      } else {
+        const backoffIdx = Math.min(
+          Math.max(0, nextAttempts - 1),
+          RETRY_BACKOFF_SECONDS.length - 1
+        );
+        delaySec = Math.max(
+          RETRY_BACKOFF_SECONDS[backoffIdx],
+          outcome.retryAfterSeconds ?? 0
+        );
+      }
+
+      const queueResult = this.stateStore.upsertRetry(
+        {
+          event,
+          attempts: nextAttempts,
+          nextAttemptAtIso: new Date(this.now() + delaySec * 1000).toISOString(),
+          lastErrorCode: outcome.errorCode,
+        },
+        this.now()
       );
-      const delaySec = Math.max(
-        RETRY_BACKOFF_SECONDS[backoffIdx],
-        outcome.retryAfterSeconds ?? 0
-      );
-      this.stateStore.upsertRetry({
-        event,
-        attempts: nextAttempts,
-        nextAttemptAtIso: new Date(this.now() + delaySec * 1000).toISOString(),
-        lastErrorCode: outcome.errorCode,
-      });
+      if (queueResult.evictedEventId) {
+        summary.overflowDropped += 1;
+        console.warn(
+          `[TBHGN TaskNotifier] Retry queue full; evicted oldest event ${queueResult.evictedEventId} to preserve bounded memory.`
+        );
+      }
       summary.retried += 1;
       return;
     }
@@ -410,7 +640,8 @@ export class TaskNotificationProcessor {
     event: TaskNotificationEventPayload
   ): Promise<WorkerSendOutcome> {
     const bodyText = JSON.stringify(event);
-    const timestamp = String(Math.floor(this.now() / 1000));
+    const nowMs = this.now();
+    const timestamp = String(Math.floor(nowMs / 1000));
     const nonce = crypto.randomBytes(16).toString('hex');
     const pathname = new URL(this.workerUrl).pathname;
     const signature = signTaskNotifyHmac(
@@ -450,14 +681,17 @@ export class TaskNotificationProcessor {
       }
 
       const action = typeof parsed?.action === 'string' ? parsed.action : '';
+      const claimReason =
+        typeof parsed?.claimReason === 'string' ? parsed.claimReason : '';
       const deliveryStatus =
         typeof parsed?.deliveryStatus === 'string' ? parsed.deliveryStatus : '';
       const errorCode =
         typeof parsed?.errorCode === 'string' ? parsed.errorCode : null;
-
-      if (resp.status === 200 && (action === 'sent' || action === 'skipped')) {
-        return { kind: 'delivered', errorCode: null };
-      }
+      const retryAfterSeconds = extractRetryAfterSeconds(
+        parsed,
+        resp.headers.get('retry-after'),
+        this.now()
+      );
 
       if (action === 'delivery_unknown' || deliveryStatus === 'delivery_unknown') {
         return {
@@ -466,11 +700,45 @@ export class TaskNotificationProcessor {
         };
       }
 
-      if (resp.status === 429 || action === 'retry_scheduled') {
+      const isAlreadyScheduledByWorker =
+        claimReason === 'retry_backoff_active' || claimReason === 'already_in_flight';
+
+      if (
+        resp.status === 429 ||
+        action === 'retry_scheduled' ||
+        isAlreadyScheduledByWorker
+      ) {
         return {
           kind: 'retryable',
-          errorCode: errorCode ?? 'WORKER_RETRY_SCHEDULED',
+          errorCode:
+            errorCode ??
+            (isAlreadyScheduledByWorker
+              ? claimReason.toUpperCase()
+              : 'WORKER_RETRY_SCHEDULED'),
+          retryAfterSeconds: retryAfterSeconds ?? 30,
+          consumeAttempt: !isAlreadyScheduledByWorker,
         };
+      }
+
+      if (resp.status === 200) {
+        if (action === 'sent') {
+          return { kind: 'delivered', errorCode: null };
+        }
+        if (action === 'skipped') {
+          if (claimReason === 'already_sent' || deliveryStatus === 'sent') {
+            return { kind: 'delivered', errorCode: null };
+          }
+          if (claimReason === 'delivery_unknown') {
+            return {
+              kind: 'delivery_unknown',
+              errorCode: errorCode ?? 'WORKER_DELIVERY_UNKNOWN',
+            };
+          }
+          return {
+            kind: 'permanent',
+            errorCode: errorCode ?? (claimReason || 'WORKER_SKIPPED'),
+          };
+        }
       }
 
       if (resp.status === 503 && errorCode === 'TASK_NOTIFICATIONS_DISABLED') {

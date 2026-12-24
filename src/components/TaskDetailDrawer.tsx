@@ -65,6 +65,7 @@ import { isReplacedTemporaryAccountEmail } from '../utils/memberMapping';
 import { CategoryChip } from './CategoryChip';
 import { ReviewBadge } from './ReviewBadge';
 import { StatusBadge } from './StatusBadge';
+import type { TaskNotificationMode } from '../../shared/taskActivityEvents';
 
 interface TaskDetailDrawerProps {
   task: TaskItem | null;
@@ -73,16 +74,19 @@ interface TaskDetailDrawerProps {
   currentUser: ProjectMember;
   members: ProjectMember[];
   directoryUnavailable?: boolean;
+  telegramNotifyMode?: TaskNotificationMode;
   onClose: () => void;
   onSelectTask: (taskId: string) => void;
   onSaveTask: (
     taskId: string,
     patch: Partial<TaskItem>,
-    expectedVersion: number
+    expectedVersion: number,
+    options?: { notifyTelegram?: boolean }
   ) => Promise<{ ok: boolean; error?: string }>;
   onAddComment: (
     taskId: string,
-    content: string
+    content: string,
+    options?: { notifyTelegram?: boolean }
   ) => Promise<{ ok: boolean; error?: string }>;
   onOpenAddSubtask: (parentId: string) => void;
   onArchiveTask: (taskId: string) => Promise<void>;
@@ -132,6 +136,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   currentUser,
   members,
   directoryUnavailable = false,
+  telegramNotifyMode = 'off',
   onClose,
   onSelectTask,
   onSaveTask,
@@ -187,6 +192,8 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   const [taskLogs, setTaskLogs] = useState<ActivityLog[]>([]);
   const [pendingAction, setPendingAction] =
     useState<PendingNavigationAction | null>(null);
+  const [notifyTelegramOnSave, setNotifyTelegramOnSave] = useState(false);
+  const [notifyTelegramOnComment, setNotifyTelegramOnComment] = useState(false);
 
   const adminMenuRef = useRef<HTMLDivElement | null>(null);
   const linkInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -226,6 +233,8 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
     setActiveTab('info');
     syncDraftFromTask(task);
     setCommentText('');
+    setNotifyTelegramOnSave(false);
+    setNotifyTelegramOnComment(false);
     setConflictError(null);
     setSaveFeedback(null);
     setCommentError(null);
@@ -396,6 +405,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
     if (action.type === 'cancel_edit') {
       if (task) syncDraftFromTask(task);
       setIsEditing(false);
+      setNotifyTelegramOnSave(false);
       setShowManageSection(false);
       setConflictError(null);
       return;
@@ -499,6 +509,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   const startEditing = () => {
     if (!canEdit) return;
     syncDraftFromTask(task);
+    setNotifyTelegramOnSave(false);
     setSaveFeedback(null);
     setConflictError(null);
     setPendingAction(null);
@@ -672,7 +683,10 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
             resultLinks: nextResultLinks,
           };
 
-      const res = await onSaveTask(task.id, patch, loadedVersion);
+      const res = await onSaveTask(task.id, patch, loadedVersion, {
+        notifyTelegram:
+          telegramNotifyMode === 'optional' ? notifyTelegramOnSave : false,
+      });
       if (!res.ok) {
         const msg =
           res.error ||
@@ -691,6 +705,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
         const nextVer = loadedVersion + 1;
         setLoadedVersion(nextVer);
         setIsEditing(false);
+        setNotifyTelegramOnSave(false);
         setShowManageSection(false);
         setPendingAction(null);
         setSaveFeedback({
@@ -860,9 +875,13 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
     setPostingComment(true);
     setCommentError(null);
     try {
-      const res = await onAddComment(task.id, content);
+      const res = await onAddComment(task.id, content, {
+        notifyTelegram:
+          telegramNotifyMode === 'optional' ? notifyTelegramOnComment : false,
+      });
       if (res.ok) {
         setCommentText('');
+        setNotifyTelegramOnComment(false);
       } else {
         setCommentError(
           res.error ||
@@ -2497,11 +2516,27 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                       {commentError}
                     </div>
                   )}
-                  <div className="flex justify-end">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {telegramNotifyMode === 'optional' ? (
+                      <label className="inline-flex items-center gap-2 text-xs text-huyen-lam cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={notifyTelegramOnComment}
+                          disabled={postingComment}
+                          onChange={(e) =>
+                            setNotifyTelegramOnComment(e.target.checked)
+                          }
+                          className="h-4 w-4 rounded border-nga-xam accent-huyen-lam shrink-0"
+                        />
+                        <span>Gửi thông báo Telegram</span>
+                      </label>
+                    ) : (
+                      <span />
+                    )}
                     <button
                       type="submit"
                       disabled={!commentText.trim() || postingComment}
-                      className="inline-flex items-center gap-1.5 px-4 h-[38px] text-xs font-semibold bg-huyen-lam text-trang-nga rounded-xl disabled:opacity-40 hover:bg-lam-tri-tue transition-colors"
+                      className="inline-flex items-center gap-1.5 px-4 h-[38px] text-xs font-semibold bg-huyen-lam text-trang-nga rounded-xl disabled:opacity-40 hover:bg-lam-tri-tue transition-colors ml-auto"
                     >
                       <Send className="w-3.5 h-3.5 shrink-0" />
                       <span>{postingComment ? 'Đang gửi...' : 'Gửi góp ý'}</span>
@@ -2635,25 +2670,39 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                 </div>
               </div>
             ) : isEditing && canEdit ? (
-              <div className="flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => handleIntent({ type: 'cancel_edit' })}
-                  className="px-4 h-[40px] text-[13.5px] font-medium text-[#5E697A] hover:text-huyen-lam hover:bg-[#EFEAE0] rounded-xl transition-colors disabled:opacity-50"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  form="task-detail-form"
-                  disabled={!isDirty || saving}
-                  aria-busy={saving}
-                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-5 h-[40px] text-[13.5px] font-semibold bg-huyen-lam text-trang-nga rounded-xl hover:bg-lam-tri-tue disabled:opacity-45 transition-colors"
-                >
-                  <Save className="w-4 h-4 shrink-0" />
-                  <span>{saving ? 'Đang lưu...' : 'Lưu thay đổi'}</span>
-                </button>
+              <div className="space-y-2">
+                {telegramNotifyMode === 'optional' && (
+                  <label className="inline-flex items-center gap-2 text-xs text-huyen-lam cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={notifyTelegramOnSave}
+                      disabled={saving}
+                      onChange={(e) => setNotifyTelegramOnSave(e.target.checked)}
+                      className="h-4 w-4 rounded border-nga-xam accent-huyen-lam shrink-0"
+                    />
+                    <span>Gửi thông báo vào nhóm Telegram</span>
+                  </label>
+                )}
+                <div className="flex items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleIntent({ type: 'cancel_edit' })}
+                    className="px-4 h-[40px] text-[13.5px] font-medium text-[#5E697A] hover:text-huyen-lam hover:bg-[#EFEAE0] rounded-xl transition-colors disabled:opacity-50"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    form="task-detail-form"
+                    disabled={!isDirty || saving}
+                    aria-busy={saving}
+                    className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-5 h-[40px] text-[13.5px] font-semibold bg-huyen-lam text-trang-nga rounded-xl hover:bg-lam-tri-tue disabled:opacity-45 transition-colors"
+                  >
+                    <Save className="w-4 h-4 shrink-0" />
+                    <span>{saving ? 'Đang lưu...' : 'Lưu thay đổi'}</span>
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="flex items-center justify-between gap-3">

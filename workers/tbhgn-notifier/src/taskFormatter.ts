@@ -165,6 +165,10 @@ export function validateTaskNotificationPayload(
   if (rawChanges.reopened === true) {
     changes.reopened = true;
   }
+  if (typeof rawChanges.summaryNote === 'string') {
+    const v = sanitizeTelegramPlainText(rawChanges.summaryNote, 200);
+    if (v) changes.summaryNote = v;
+  }
 
   return {
     ok: true,
@@ -265,6 +269,10 @@ export function formatTaskNotificationMessage(
       lines.push(`📅 Hạn hoàn thành: ${changes.dueDateFrom} → ${changes.dueDateTo}`);
     } else if (changes.dueDateTo) {
       lines.push(`📅 Hạn hoàn thành: ${changes.dueDateTo}`);
+    }
+
+    if (changes.summaryNote) {
+      lines.push(`📝 Chi tiết: ${changes.summaryNote}`);
     }
   }
 

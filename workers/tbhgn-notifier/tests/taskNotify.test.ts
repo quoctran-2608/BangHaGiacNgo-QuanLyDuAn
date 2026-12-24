@@ -387,3 +387,107 @@ test('POST /internal/task-notify: Telegram 5xx marks delivery_unknown and refuse
     closeAll();
   }
 });
+
+test('POST /internal/task-notify: Telegram 429 returns HTTP 429 with Retry-After and retry_backoff_active returns 429 (not 200 skipped)', async () => {
+  let nowMs = Date.parse('2026-04-10T04:00:00.000Z');
+  let telegramCalls = 0;
+  const mockTelegram = (async () => {
+    telegramCalls += 1;
+    if (telegramCalls === 1) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error_code: 429,
+          description: 'Too Many Requests: retry after 40',
+          parameters: { retry_after: 40 },
+        }),
+        { status: 429, headers: { 'Retry-After': '40' } }
+      );
+    }
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 777 } }), {
+      status: 200,
+    });
+  }) as typeof fetch;
+
+  const { env, closeAll } = createMultiInstanceDoEnv(
+    { TASK_NOTIFICATIONS_ENABLED: 'true' },
+    { fetchImpl: mockTelegram, now: () => new Date(nowMs) }
+  );
+  try {
+    const worker = createWorkerHandler({
+      fetchImpl: mockTelegram,
+      nowProvider: () => new Date(nowMs),
+    });
+    const payload = samplePayload({ eventId: 'evt_task_task01_log_v10_429' });
+
+    // 1. Initial send hits Telegram 429 -> Worker returns HTTP 429 + Retry-After header
+    const req1 = await makeSignedTaskRequest(payload, {
+      timestamp: String(Math.floor(nowMs / 1000)),
+      nonce: 'nonce_429_attempt_01',
+    });
+    const resp1 = await worker.fetch(req1, env);
+    assert.equal(resp1.status, 429);
+    const retryAfter1 = Number.parseInt(resp1.headers.get('retry-after') ?? '0', 10);
+    assert.ok(retryAfter1 >= 40, `Expected Retry-After >= 40, got ${retryAfter1}`);
+    const data1 = (await resp1.json()) as {
+      action: string;
+      retryAfterSeconds?: number;
+    };
+    assert.equal(data1.action, 'retry_scheduled');
+    assert.ok((data1.retryAfterSeconds ?? 0) >= 40);
+    assert.equal(telegramCalls, 1);
+
+    // 2. Early retry at +10s while DO backoff is active -> MUST return HTTP 429 (NOT 200 skipped) and 0 extra Telegram calls
+    nowMs += 10_000;
+    const req2 = await makeSignedTaskRequest(payload, {
+      timestamp: String(Math.floor(nowMs / 1000)),
+      nonce: 'nonce_429_attempt_02',
+    });
+    const resp2 = await worker.fetch(req2, env);
+    assert.equal(resp2.status, 429);
+    const data2 = (await resp2.json()) as {
+      action: string;
+      claimReason?: string;
+      retryAfterSeconds?: number;
+    };
+    assert.equal(data2.action, 'retry_scheduled');
+    assert.equal(data2.claimReason, 'retry_backoff_active');
+    assert.ok((data2.retryAfterSeconds ?? 0) >= 20);
+    assert.equal(telegramCalls, 1);
+
+    // 3. Retry AFTER backoff expires (+55s more -> total +65s > 60s backoff) -> sends once and returns HTTP 200 sent!
+    nowMs += 55_000;
+    const req3 = await makeSignedTaskRequest(payload, {
+      timestamp: String(Math.floor(nowMs / 1000)),
+      nonce: 'nonce_429_attempt_03',
+    });
+    const resp3 = await worker.fetch(req3, env);
+    assert.equal(resp3.status, 200);
+    const data3 = (await resp3.json()) as { action: string };
+    assert.equal(data3.action, 'sent');
+    assert.equal(telegramCalls, 2);
+  } finally {
+    closeAll();
+  }
+});
+
+test('Task message formatter renders sanitized summaryNote for explicit OPTIONAL opt-in minor edits', () => {
+  const validated = validateTaskNotificationPayload(
+    samplePayload({
+      changes: {
+        summaryNote: '<i>Cập nhật bước tiếp theo</i> gửi tới test@example.com',
+      },
+    })
+  );
+  assert.equal(validated.ok, true);
+  if (!validated.ok) return;
+
+  const formatted = formatTaskNotificationMessage(
+    validated.payload,
+    'https://duan.banghadengiacngo.io.vn'
+  );
+  assert.ok(formatted.text.includes('📝 Chi tiết: Cập nhật bước tiếp theo'));
+  assert.equal(formatted.text.includes('<i>'), false);
+  assert.equal(formatted.text.includes('@'), false);
+});
+

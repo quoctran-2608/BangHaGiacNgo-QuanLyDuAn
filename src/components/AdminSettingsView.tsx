@@ -13,27 +13,33 @@ import { auth } from '../firebase';
 import { AuthSettings, ProjectMember } from '../types/project';
 import {
   DEFAULT_TASK_NOTIFICATION_SETTINGS,
+  resolveEffectiveNotificationMode,
+  type TaskNotificationMode,
   type TaskNotificationSettings,
 } from '../../shared/taskActivityEvents';
 
 interface TaskNotificationRuntimeInfo {
   serverEnvEnabled: boolean;
+  mode?: TaskNotificationMode;
   workerConfigured: boolean;
   firestoreBridgeReady: boolean;
   statePersisted: boolean;
   pollIntervalMs: number;
   checkpointIso: string | null;
   pendingRetries: number;
+  droppedRetryCount?: number;
+  lastRetryOverflowAtIso?: string | null;
 }
 
 type NotificationBooleanKey =
-  | 'enabled'
   | 'notifyCreate'
   | 'notifyStatusAndComplete'
   | 'notifyAssignee'
   | 'notifyDueDate'
   | 'notifyComment'
   | 'notifyArchiveRestore';
+
+type NotificationSavingKey = NotificationBooleanKey | 'mode';
 
 interface AdminSettingsViewProps {
   currentUser: ProjectMember;
@@ -47,6 +53,7 @@ interface AdminSettingsViewProps {
   onNavigateToCategories: () => void;
   onNavigateToMembers: () => void;
   onNotify?: (type: 'success' | 'error', text: string) => void;
+  onNotificationModeChanged?: (mode: TaskNotificationMode) => void;
   importPanel: React.ReactNode;
 }
 
@@ -62,6 +69,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   onNavigateToCategories,
   onNavigateToMembers,
   onNotify,
+  onNotificationModeChanged,
   importPanel,
 }) => {
   const isAdmin = currentUser.role === 'admin' && currentUser.isActive;
@@ -74,7 +82,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
     useState<TaskNotificationRuntimeInfo | null>(null);
   const [notifLoading, setNotifLoading] = useState(false);
   const [notifSavingKey, setNotifSavingKey] =
-    useState<NotificationBooleanKey | null>(null);
+    useState<NotificationSavingKey | null>(null);
   const [notifError, setNotifError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -107,6 +115,10 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
         if (!cancelled) {
           setNotifSettings(data.settings);
           setNotifRuntime(data.runtime ?? null);
+          const nextEffectiveMode: TaskNotificationMode = data.runtime?.serverEnvEnabled
+            ? resolveEffectiveNotificationMode(data.settings)
+            : 'off';
+          onNotificationModeChanged?.(nextEffectiveMode);
         }
       } catch (err) {
         if (!cancelled) {
@@ -147,12 +159,12 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
     }
   };
 
-  const handleUpdateNotificationSetting = async (
-    key: NotificationBooleanKey,
-    nextValue: boolean
+  const saveNotificationPatch = async (
+    savingKey: NotificationSavingKey,
+    patch: Record<string, boolean | TaskNotificationMode>
   ) => {
     if (notifSavingKey) return;
-    setNotifSavingKey(key);
+    setNotifSavingKey(savingKey);
     setNotifError(null);
     try {
       const idToken = await auth.currentUser?.getIdToken();
@@ -165,7 +177,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
           Authorization: `Bearer ${idToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ [key]: nextValue }),
+        body: JSON.stringify(patch),
       });
       const data = (await resp.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -180,6 +192,10 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
       }
       setNotifSettings(data.settings);
       setNotifRuntime(data.runtime ?? null);
+      const nextEffectiveMode: TaskNotificationMode = data.runtime?.serverEnvEnabled
+        ? resolveEffectiveNotificationMode(data.settings)
+        : 'off';
+      onNotificationModeChanged?.(nextEffectiveMode);
       onNotify?.('success', 'Đã lưu cấu hình thông báo Telegram');
     } catch (err) {
       const msg =
@@ -197,9 +213,34 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   const moderatorCount = members.filter(
     (m) => m.isActive && m.role === 'moderator'
   ).length;
+  const currentNotifMode = resolveEffectiveNotificationMode(notifSettings);
+
+  const notificationModeOptions: Array<{
+    value: TaskNotificationMode;
+    label: string;
+    shortDesc: string;
+  }> = [
+    {
+      value: 'off',
+      label: 'TẮT (OFF)',
+      shortDesc: 'Không gửi thông báo công việc và ẩn ô chọn trên biểu mẫu.',
+    },
+    {
+      value: 'optional',
+      label: 'TÙY CHỌN (OPTIONAL)',
+      shortDesc:
+        'Hiện ô chọn “Gửi thông báo Telegram” (mặc định không tích) khi tạo, sửa hoặc góp ý công việc.',
+    },
+    {
+      value: 'auto',
+      label: 'TỰ ĐỘNG (AUTO)',
+      shortDesc:
+        'Tự động gửi thông báo vào nhóm Telegram cho các sự kiện được chọn bên dưới.',
+    },
+  ];
 
   const notificationToggleItems: Array<{
-    key: Exclude<NotificationBooleanKey, 'enabled'>;
+    key: NotificationBooleanKey;
     label: string;
     description: string;
   }> = [
@@ -330,54 +371,67 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
 
       {/* 2. Simple Telegram Task Notifications Settings */}
       <section className="bg-white border border-nga-xam rounded-xl p-4 space-y-3.5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <h2 className="text-sm font-semibold text-huyen-lam flex items-center gap-2">
-              <Bell className="w-4 h-4 text-minh-kim-ink shrink-0" />
-              <span>Thông báo Telegram công việc</span>
-            </h2>
-            <p className="text-xs text-ink-muted">
-              Gửi tóm tắt tiếng Việt ngắn gọn vào nhóm chính thức BĂNG HÀ đến GIÁC NGỘ khi có cập nhật công việc mới. Nhiều thay đổi trong cùng một lần lưu được gộp thành 1 tin nhắn.
-            </p>
-          </div>
+        <div className="space-y-1">
+          <h2 className="text-sm font-semibold text-huyen-lam flex items-center gap-2">
+            <Bell className="w-4 h-4 text-minh-kim-ink shrink-0" />
+            <span>Thông báo Telegram công việc</span>
+          </h2>
+          <p className="text-xs text-ink-muted">
+            Gửi tóm tắt tiếng Việt ngắn gọn vào nhóm chính thức BĂNG HÀ đến GIÁC NGỘ. Chọn một trong 3 chế độ hoạt động dưới đây (mặc định TẮT).
+          </p>
+        </div>
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={notifSettings.enabled}
-            aria-label="Bật hoặc tắt thông báo Telegram công việc"
-            disabled={notifLoading || notifSavingKey !== null}
-            onClick={() =>
-              void handleUpdateNotificationSetting(
-                'enabled',
-                !notifSettings.enabled
-              )
-            }
-            className={`inline-flex items-center gap-2.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors shrink-0 min-h-[40px] disabled:opacity-50 ${
-              notifSettings.enabled
-                ? 'bg-huyen-lam text-white border-huyen-lam'
-                : 'bg-nga-thien text-huyen-lam border-nga-xam hover:bg-surface-muted'
-            }`}
-          >
-            <span
-              className={`w-8 h-4 rounded-full relative transition-colors ${
-                notifSettings.enabled ? 'bg-minh-kim' : 'bg-nga-xam'
-              }`}
-            >
-              <span
-                className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-transform ${
-                  notifSettings.enabled ? 'left-4' : 'left-0.5'
+        <div
+          role="radiogroup"
+          aria-label="Chế độ thông báo Telegram công việc"
+          className="grid grid-cols-1 md:grid-cols-3 gap-2.5"
+        >
+          {notificationModeOptions.map((opt) => {
+            const selected = currentNotifMode === opt.value;
+            const busy = notifLoading || notifSavingKey !== null;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                disabled={busy}
+                onClick={() => {
+                  if (selected) return;
+                  void saveNotificationPatch('mode', { mode: opt.value });
+                }}
+                className={`text-left p-3 rounded-xl border transition-colors min-h-[76px] disabled:opacity-60 ${
+                  selected
+                    ? 'bg-huyen-lam text-white border-huyen-lam shadow-sm'
+                    : 'bg-nga-thien/50 text-huyen-lam border-nga-xam hover:bg-surface-muted'
                 }`}
-              />
-            </span>
-            <span>
-              {notifSavingKey === 'enabled'
-                ? 'Đang lưu...'
-                : notifSettings.enabled
-                ? 'Đang BẬT'
-                : 'Đang TẮT'}
-            </span>
-          </button>
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold tracking-wide">
+                    {opt.label}
+                  </span>
+                  <span
+                    className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${
+                      selected
+                        ? 'border-kim-quang bg-kim-quang'
+                        : 'border-nga-xam bg-white'
+                    }`}
+                  >
+                    {selected && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-huyen-lam" />
+                    )}
+                  </span>
+                </div>
+                <p
+                  className={`mt-1 text-[11px] leading-relaxed ${
+                    selected ? 'text-slate-200' : 'text-ink-muted'
+                  }`}
+                >
+                  {opt.shortDesc}
+                </p>
+              </button>
+            );
+          })}
         </div>
 
         {notifRuntime && !notifRuntime.serverEnvEnabled && (
@@ -386,7 +440,7 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
             <span>
               Tính năng gửi thông báo hiện đang tắt ở mức máy chủ (
               <code className="font-mono text-[11px]">TASK_NOTIFIER_ENABLED=false</code>
-              ). Các tùy chọn bên dưới vẫn được lưu sẵn và chỉ bắt đầu gửi tin sau khi bật trên máy chủ và Cloudflare Worker. Lịch sử công việc cũ sẽ không bị gửi bù.
+              ). Chế độ đã chọn vẫn được lưu sẵn và chỉ bắt đầu gửi tin sau khi bật trên máy chủ và Cloudflare Worker. Lịch sử công việc cũ sẽ không bị gửi bù.
             </span>
           </div>
         )}
@@ -419,39 +473,46 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-          {notificationToggleItems.map((item) => {
-            const checked = notifSettings[item.key];
-            const busy = notifLoading || notifSavingKey !== null;
-            return (
-              <label
-                key={item.key}
-                className={`flex items-start gap-2.5 p-2.5 rounded-lg border transition-colors cursor-pointer ${
-                  checked
-                    ? 'bg-nga-thien/70 border-minh-kim-border'
-                    : 'bg-white border-nga-xam hover:bg-nga-thien/40'
-                } ${busy ? 'opacity-60 pointer-events-none' : ''}`}
-              >
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  disabled={busy}
-                  onChange={(e) =>
-                    void handleUpdateNotificationSetting(item.key, e.target.checked)
-                  }
-                  className="mt-0.5 h-4 w-4 rounded border-nga-xam accent-huyen-lam shrink-0"
-                />
-                <span className="min-w-0 space-y-0.5">
-                  <span className="block text-xs font-semibold text-huyen-lam">
-                    {item.label}
+        <div className="space-y-1.5 pt-1">
+          <div className="text-[11.5px] font-semibold text-huyen-lam/80">
+            Loại sự kiện được phép gửi (áp dụng cho chế độ TÙY CHỌN &amp; TỰ ĐỘNG)
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {notificationToggleItems.map((item) => {
+              const checked = notifSettings[item.key];
+              const busy = notifLoading || notifSavingKey !== null;
+              return (
+                <label
+                  key={item.key}
+                  className={`flex items-start gap-2.5 p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                    checked
+                      ? 'bg-nga-thien/70 border-minh-kim-border'
+                      : 'bg-white border-nga-xam hover:bg-nga-thien/40'
+                  } ${busy ? 'opacity-60 pointer-events-none' : ''}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={busy}
+                    onChange={(e) =>
+                      void saveNotificationPatch(item.key, {
+                        [item.key]: e.target.checked,
+                      })
+                    }
+                    className="mt-0.5 h-4 w-4 rounded border-nga-xam accent-huyen-lam shrink-0"
+                  />
+                  <span className="min-w-0 space-y-0.5">
+                    <span className="block text-xs font-semibold text-huyen-lam">
+                      {item.label}
+                    </span>
+                    <span className="block text-[11px] text-ink-muted leading-relaxed">
+                      {item.description}
+                    </span>
                   </span>
-                  <span className="block text-[11px] text-ink-muted leading-relaxed">
-                    {item.description}
-                  </span>
-                </span>
-              </label>
-            );
-          })}
+                </label>
+              );
+            })}
+          </div>
         </div>
       </section>
 

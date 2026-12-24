@@ -194,22 +194,26 @@ async function createServer() {
 
   // Simple Internal Telegram Task Notifications (Phase 3B — disabled by default via TASK_NOTIFIER_ENABLED=false)
   const taskNotifierEnv = parseTaskNotifierEnvConfig();
-  const taskNotifierBridgeModeRaw = (
-    process.env.TASK_NOTIFIER_FIRESTORE_BRIDGE_MODE ??
-    process.env.MCP_FIRESTORE_BRIDGE_MODE ??
-    'disabled'
-  )
-    .trim()
-    .toLowerCase();
+  const taskNotifierBridgeModeRaw = taskNotifierEnv.serverEnvEnabled
+    ? (
+        process.env.TASK_NOTIFIER_FIRESTORE_BRIDGE_MODE ??
+        process.env.MCP_FIRESTORE_BRIDGE_MODE ??
+        'disabled'
+      )
+        .trim()
+        .toLowerCase()
+    : 'disabled';
   const taskNotifierBridgeMode =
     taskNotifierBridgeModeRaw === 'service_account_file' ||
     taskNotifierBridgeModeRaw === 'metadata'
       ? taskNotifierBridgeModeRaw
       : 'disabled';
   const taskNotifierCredentialsFile =
-    (process.env.TASK_NOTIFIER_FIRESTORE_CREDENTIALS_FILE ?? '').trim() ||
-    (process.env.MCP_FIRESTORE_CREDENTIALS_FILE ?? '').trim() ||
-    undefined;
+    taskNotifierBridgeMode === 'service_account_file'
+      ? (process.env.TASK_NOTIFIER_FIRESTORE_CREDENTIALS_FILE ?? '').trim() ||
+        (process.env.MCP_FIRESTORE_CREDENTIALS_FILE ?? '').trim() ||
+        undefined
+      : undefined;
 
   const taskNotifierBridge = createFirestoreReadBridge({
     mode: taskNotifierBridgeMode,

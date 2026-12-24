@@ -40,7 +40,11 @@ import {
   OfficialImportVerification,
   validateOfficialImportPreflight,
 } from '../utils/officialImport';
-import { computeTaskUpdateDiff } from '../../shared/taskActivityEvents';
+import {
+  buildCommentActivityLogId,
+  buildVersionedActivityLogId,
+  computeTaskUpdateDiff,
+} from '../../shared/taskActivityEvents';
 
 export const DEFAULT_TBHGN_CATEGORIES: Array<{
   id: string;
@@ -1053,6 +1057,7 @@ export async function createTaskInFirestore(
     nextStep: string | null;
     dueDate: string | null;
     sortOrder: number;
+    notifyTelegram?: boolean;
   },
   currentUser: ProjectMember
 ): Promise<string> {
@@ -1061,7 +1066,9 @@ export async function createTaskInFirestore(
     currentUser,
     {
       taskId: `task_${generateUniqueSuffix()}`,
-      logId: `log_v1_${generateUniqueSuffix()}`,
+      logId: buildVersionedActivityLogId(1, generateUniqueSuffix(), {
+        notifyTelegram: Boolean(input.notifyTelegram),
+      }),
       isTestRecord: false,
     }
   );
@@ -1094,7 +1101,8 @@ export async function updateTaskInFirestore(
   taskId: string,
   patch: Partial<TaskItem>,
   expectedVersion: number,
-  currentUser: ProjectMember
+  currentUser: ProjectMember,
+  options?: { notifyTelegram?: boolean }
 ): Promise<{ newVersion: number }> {
   const taskRef = doc(db, 'tasks', taskId);
 
@@ -1124,7 +1132,11 @@ export async function updateTaskInFirestore(
       }
 
       const nextVersion = existing.version + 1;
-      const logId = `log_v${nextVersion}_${generateUniqueSuffix()}`;
+      const logId = buildVersionedActivityLogId(
+        nextVersion,
+        generateUniqueSuffix(),
+        { notifyTelegram: Boolean(options?.notifyTelegram) }
+      );
       const logRef = doc(db, 'tasks', taskId, 'activityLogs', logId);
 
       const updatePayload: Record<string, unknown> = {
@@ -1183,7 +1195,8 @@ export async function updateTaskInFirestore(
 export async function archiveOrRestoreTaskInFirestore(
   taskId: string,
   archive: boolean,
-  currentUser: ProjectMember
+  currentUser: ProjectMember,
+  options?: { notifyTelegram?: boolean }
 ): Promise<void> {
   const taskRef = doc(db, 'tasks', taskId);
 
@@ -1193,7 +1206,14 @@ export async function archiveOrRestoreTaskInFirestore(
       if (!snap.exists()) throw new Error('Không tìm thấy công việc.');
       const existingVersion = Number(snap.data().version ?? 1);
       const nextVersion = existingVersion + 1;
-      const logId = `log_v${nextVersion}_${archive ? 'arch' : 'rest'}_${generateUniqueSuffix()}`;
+      const logId = buildVersionedActivityLogId(
+        nextVersion,
+        generateUniqueSuffix(),
+        {
+          notifyTelegram: Boolean(options?.notifyTelegram),
+          tag: archive ? 'arch' : 'rest',
+        }
+      );
       const logRef = doc(db, 'tasks', taskId, 'activityLogs', logId);
 
       tx.update(taskRef, {
@@ -1230,9 +1250,13 @@ export async function archiveOrRestoreTaskInFirestore(
 export async function addCommentInFirestore(
   taskId: string,
   content: string,
-  currentUser: ProjectMember
+  currentUser: ProjectMember,
+  options?: { notifyTelegram?: boolean }
 ): Promise<void> {
-  const cmtId = `cmt_${Date.now()}`;
+  const cmtId = buildCommentActivityLogId(
+    String(Date.now()),
+    Boolean(options?.notifyTelegram)
+  );
   const cmtRef = doc(db, 'tasks', taskId, 'comments', cmtId);
   const logRef = doc(db, 'tasks', taskId, 'activityLogs', cmtId);
 

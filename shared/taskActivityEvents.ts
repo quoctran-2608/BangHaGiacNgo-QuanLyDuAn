@@ -27,6 +27,8 @@ export type TaskNotificationEventKind =
   | 'archived'
   | 'restored';
 
+export type TaskNotificationMode = 'off' | 'optional' | 'auto';
+
 export interface TaskNotificationChanges {
   statusFrom?: string | null;
   statusTo?: string | null;
@@ -36,6 +38,7 @@ export interface TaskNotificationChanges {
   assigneesChanged?: boolean;
   completed?: boolean;
   reopened?: boolean;
+  summaryNote?: string | null;
 }
 
 export interface TaskNotificationEventPayload {
@@ -50,6 +53,8 @@ export interface TaskNotificationEventPayload {
 }
 
 export interface TaskNotificationSettings {
+  mode: TaskNotificationMode;
+  /** Derived backward-compatible flag: true whenever mode !== 'off'. */
   enabled: boolean;
   activatedAt: string | null;
   notifyCreate: boolean;
@@ -63,6 +68,7 @@ export interface TaskNotificationSettings {
 }
 
 export const DEFAULT_TASK_NOTIFICATION_SETTINGS: Readonly<TaskNotificationSettings> = {
+  mode: 'off',
   enabled: false,
   activatedAt: null,
   notifyCreate: true,
@@ -74,6 +80,19 @@ export const DEFAULT_TASK_NOTIFICATION_SETTINGS: Readonly<TaskNotificationSettin
   updatedAt: null,
   updatedBy: null,
 };
+
+export function resolveEffectiveNotificationMode(
+  settings: Partial<Pick<TaskNotificationSettings, 'mode' | 'enabled'>>
+): TaskNotificationMode {
+  if (
+    settings.mode === 'off' ||
+    settings.mode === 'optional' ||
+    settings.mode === 'auto'
+  ) {
+    return settings.mode;
+  }
+  return settings.enabled === true ? 'auto' : 'off';
+}
 
 /**
  * Activity log ID prefixes produced by sandbox seed, official import, and UID migration.
@@ -355,6 +374,42 @@ export function isExcludedTechnicalActivity(
   return false;
 }
 
+const OPT_IN_TELEGRAM_LOG_ID_REGEX = /^(?:log_v\d+|cmt)_tg(?:_|$)/;
+
+/**
+ * Returns true strictly when the user explicitly opted into Telegram notification
+ * via the unchecked-by-default UI checkbox (encoded inside the Firestore-valid logId
+ * without changing `firestore.rules` or polluting human-readable activity summaries).
+ */
+export function isUserOptedInTelegramLogId(logId: string): boolean {
+  const trimmed = (logId ?? '').trim();
+  if (!trimmed) return false;
+  for (const prefix of EXCLUDED_ACTIVITY_LOG_PREFIXES) {
+    if (trimmed.startsWith(prefix)) return false;
+  }
+  return OPT_IN_TELEGRAM_LOG_ID_REGEX.test(trimmed);
+}
+
+export function buildVersionedActivityLogId(
+  version: number,
+  suffix: string,
+  options?: { notifyTelegram?: boolean; tag?: 'arch' | 'rest' }
+): string {
+  const safeVersion = Math.max(1, Math.floor(version));
+  const safeSuffix = suffix.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || '0';
+  const tgPart = options?.notifyTelegram ? '_tg' : '';
+  const tagPart = options?.tag ? `_${options.tag}` : '';
+  return `log_v${safeVersion}${tgPart}${tagPart}_${safeSuffix}`.slice(0, 128);
+}
+
+export function buildCommentActivityLogId(
+  suffix: string,
+  notifyTelegram = false
+): string {
+  const safeSuffix = suffix.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80) || '0';
+  return `${notifyTelegram ? 'cmt_tg_' : 'cmt_'}${safeSuffix}`.slice(0, 128);
+}
+
 /**
  * Resolves clean display names for a task's current assignees from server-read member directory
  * (falling back to sanitized `task.assignees` strings, never emitting emails).
@@ -513,8 +568,14 @@ export function buildTaskNotificationFromActivityLog(
 ): TaskNotificationEventPayload | null {
   const { task, log, memberNamesByUid, settings } = input;
 
-  if (!settings.enabled) return null;
+  const effectiveMode = resolveEffectiveNotificationMode(settings);
+  if (effectiveMode === 'off') return null;
   if (isExcludedTechnicalActivity(task, log.id)) return null;
+
+  const userOptedIn = isUserOptedInTelegramLogId(log.id);
+  if (effectiveMode === 'optional' && !userOptedIn) {
+    return null;
+  }
 
   const occurredAtMs = log.createdAt ? Date.parse(log.createdAt) : NaN;
   if (!Number.isFinite(occurredAtMs)) return null;
@@ -631,6 +692,17 @@ export function buildTaskNotificationFromActivityLog(
     changes.dueDateFrom = parsed.dueDateFrom;
     changes.dueDateTo = parsed.dueDateTo;
     hasNotifiableChange = true;
+  }
+
+  // In OPTIONAL mode, if the user explicitly checked "Gửi thông báo Telegram" on a real update
+  // (e.g., updating nextStep/title/notes/links without changing status/dueDate/assignee),
+  // include a clean sanitized summary note so their explicit send intent is honored.
+  if (!hasNotifiableChange && effectiveMode === 'optional' && userOptedIn) {
+    const cleanNote = stripEmailsFromText(sanitizeDisplayLabel(log.summary, 180));
+    if (cleanNote) {
+      changes.summaryNote = cleanNote;
+      hasNotifiableChange = true;
+    }
   }
 
   if (!hasNotifiableChange) {

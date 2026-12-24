@@ -25,6 +25,7 @@ import {
   isReplacedTemporaryAccountEmail,
   isTemporaryAccountEmail,
 } from '../utils/memberMapping';
+import type { TaskNotificationMode } from '../../shared/taskActivityEvents';
 
 interface NewTaskModalProps {
   isOpen: boolean;
@@ -33,6 +34,7 @@ interface NewTaskModalProps {
   members: ProjectMember[];
   categories: CategoryItem[];
   currentUser: ProjectMember;
+  telegramNotifyMode?: TaskNotificationMode;
   onClose: () => void;
   onCreateTask: (input: {
     displayCode: string;
@@ -45,6 +47,7 @@ interface NewTaskModalProps {
     status: TaskStatus | null;
     nextStep: string | null;
     dueDate: string | null;
+    notifyTelegram?: boolean;
   }) => Promise<void>;
 }
 
@@ -75,6 +78,7 @@ export const NewTaskModal: React.FC<NewTaskModalProps> = ({
   members,
   categories,
   currentUser,
+  telegramNotifyMode = 'off',
   onClose,
   onCreateTask,
 }) => {
@@ -142,6 +146,7 @@ export const NewTaskModal: React.FC<NewTaskModalProps> = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [notifyTelegram, setNotifyTelegram] = useState(false);
 
   const selectedParent = useMemo(
     () => eligibleParents.find((p) => p.id === parentId) ?? null,
@@ -192,6 +197,7 @@ export const NewTaskModal: React.FC<NewTaskModalProps> = ({
     setSubmitError(null);
     setConfirmDiscard(false);
     setSubmitting(false);
+    setNotifyTelegram(false);
 
     const rafId = window.requestAnimationFrame(() => {
       titleInputRef.current?.focus();
@@ -410,6 +416,7 @@ export const NewTaskModal: React.FC<NewTaskModalProps> = ({
         status,
         nextStep: nextStep.trim() || null,
         dueDate: dueDate || null,
+        notifyTelegram: telegramNotifyMode === 'optional' ? notifyTelegram : false,
       });
       onClose();
     } catch (err) {
@@ -1011,23 +1018,37 @@ export const NewTaskModal: React.FC<NewTaskModalProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={requestClose}
-                    disabled={submitting}
-                    className="px-4 h-[36px] text-[13.5px] font-medium text-[#5E697A] hover:text-huyen-lam hover:bg-[#EFEAE0] rounded-xl transition-colors disabled:opacity-50"
-                  >
-                    Hủy
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    aria-busy={submitting}
-                    className="px-4 h-[36px] text-[13.5px] font-semibold bg-huyen-lam text-trang-nga rounded-xl hover:bg-lam-tri-tue shadow-[0_1px_2px_rgba(20,36,63,0.16)] transition-colors disabled:opacity-60"
-                  >
-                    {submitting ? 'Đang lưu...' : 'Tạo công việc'}
-                  </button>
+                <div className="space-y-2.5">
+                  {telegramNotifyMode === 'optional' && (
+                    <label className="inline-flex items-center gap-2 text-xs text-huyen-lam cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={notifyTelegram}
+                        disabled={submitting}
+                        onChange={(e) => setNotifyTelegram(e.target.checked)}
+                        className="h-4 w-4 rounded border-nga-xam accent-huyen-lam shrink-0"
+                      />
+                      <span>Gửi thông báo vào nhóm Telegram</span>
+                    </label>
+                  )}
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={requestClose}
+                      disabled={submitting}
+                      className="px-4 h-[36px] text-[13.5px] font-medium text-[#5E697A] hover:text-huyen-lam hover:bg-[#EFEAE0] rounded-xl transition-colors disabled:opacity-50"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      aria-busy={submitting}
+                      className="px-4 h-[36px] text-[13.5px] font-semibold bg-huyen-lam text-trang-nga rounded-xl hover:bg-lam-tri-tue shadow-[0_1px_2px_rgba(20,36,63,0.16)] transition-colors disabled:opacity-60"
+                    >
+                      {submitting ? 'Đang lưu...' : 'Tạo công việc'}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

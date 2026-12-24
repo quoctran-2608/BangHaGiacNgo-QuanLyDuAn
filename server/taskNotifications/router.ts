@@ -1,4 +1,9 @@
 import express, { type Request, type Response } from 'express';
+import {
+  resolveEffectiveNotificationMode,
+  type TaskNotificationMode,
+  type TaskNotificationSettings,
+} from '../../shared/taskActivityEvents.js';
 import type { TaskNotificationProcessor } from './processor.js';
 
 export interface MountTaskNotificationRoutesOptions {
@@ -9,7 +14,7 @@ export interface MountTaskNotificationRoutesOptions {
   verifyAdminRole?: (uid: string, idToken: string) => Promise<boolean>;
 }
 
-const ALLOWED_SETTING_KEYS = new Set([
+const BOOLEAN_SETTING_KEYS = new Set([
   'enabled',
   'notifyCreate',
   'notifyStatusAndComplete',
@@ -18,6 +23,8 @@ const ALLOWED_SETTING_KEYS = new Set([
   'notifyComment',
   'notifyArchiveRestore',
 ]);
+
+const VALID_MODES = new Set<TaskNotificationMode>(['off', 'optional', 'auto']);
 
 async function defaultVerifyAdminInFirestore(
   projectId: string,
@@ -66,37 +73,45 @@ export function createTaskNotificationAdminHandlers(
         token
       ));
 
-  async function authenticateAdmin(
+  async function authenticateUser(
     req: Request,
     res: Response
-  ): Promise<{ uid: string } | null> {
+  ): Promise<{ uid: string; token: string } | null> {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
 
     const authHeader = req.headers.authorization || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     if (!token) {
-      res.status(401).json({ error: 'Yêu cầu đăng nhập Quản trị viên.' });
+      res.status(401).json({ error: 'Yêu cầu đăng nhập.' });
       return null;
     }
 
-    let verified: { uid: string };
     try {
-      verified = await options.verifyFirebaseIdToken(token);
+      const verified = await options.verifyFirebaseIdToken(token);
+      return { uid: verified.uid, token };
     } catch {
       res.status(401).json({ error: 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn.' });
       return null;
     }
+  }
+
+  async function authenticateAdmin(
+    req: Request,
+    res: Response
+  ): Promise<{ uid: string } | null> {
+    const caller = await authenticateUser(req, res);
+    if (!caller) return null;
 
     try {
-      const isAdmin = await checkAdmin(verified.uid, token);
+      const isAdmin = await checkAdmin(caller.uid, caller.token);
       if (!isAdmin) {
         res.status(403).json({
           error: 'Chỉ Quản trị viên đang hoạt động mới được cấu hình thông báo Telegram.',
         });
         return null;
       }
-      return verified;
+      return { uid: caller.uid };
     } catch {
       res.status(503).json({
         error: 'Không thể xác minh quyền Quản trị viên vào lúc này.',
@@ -106,6 +121,31 @@ export function createTaskNotificationAdminHandlers(
   }
 
   return {
+    async handleGetMode(req: Request, res: Response): Promise<void> {
+      const caller = await authenticateUser(req, res);
+      if (!caller) return;
+
+      const settings = options.processor.getSettings();
+      const runtime = options.processor.getRuntimeStatus();
+      const configuredMode = resolveEffectiveNotificationMode(settings);
+      // Only expose optional/auto mode to the UI when the server processor is enabled.
+      const effectiveMode: TaskNotificationMode = runtime.serverEnvEnabled
+        ? configuredMode
+        : 'off';
+
+      res.status(200).json({
+        ok: true,
+        mode: effectiveMode,
+        serverEnvEnabled: runtime.serverEnvEnabled,
+        notifyCreate: settings.notifyCreate,
+        notifyStatusAndComplete: settings.notifyStatusAndComplete,
+        notifyAssignee: settings.notifyAssignee,
+        notifyDueDate: settings.notifyDueDate,
+        notifyComment: settings.notifyComment,
+        notifyArchiveRestore: settings.notifyArchiveRestore,
+      });
+    },
+
     async handleGet(req: Request, res: Response): Promise<void> {
       const caller = await authenticateAdmin(req, res);
       if (!caller) return;
@@ -127,9 +167,32 @@ export function createTaskNotificationAdminHandlers(
         return;
       }
 
-      const patch: Record<string, boolean> = {};
+      const patch: Partial<
+        Pick<
+          TaskNotificationSettings,
+          | 'mode'
+          | 'enabled'
+          | 'notifyCreate'
+          | 'notifyStatusAndComplete'
+          | 'notifyAssignee'
+          | 'notifyDueDate'
+          | 'notifyComment'
+          | 'notifyArchiveRestore'
+        >
+      > = {};
+
       for (const [key, val] of Object.entries(body as Record<string, unknown>)) {
-        if (!ALLOWED_SETTING_KEYS.has(key)) {
+        if (key === 'mode') {
+          if (typeof val !== 'string' || !VALID_MODES.has(val as TaskNotificationMode)) {
+            res.status(400).json({
+              error: 'Chế độ thông báo phải là off, optional hoặc auto.',
+            });
+            return;
+          }
+          patch.mode = val as TaskNotificationMode;
+          continue;
+        }
+        if (!BOOLEAN_SETTING_KEYS.has(key)) {
           res.status(400).json({ error: `Trường cấu hình không được hỗ trợ: ${key}` });
           return;
         }
@@ -137,7 +200,7 @@ export function createTaskNotificationAdminHandlers(
           res.status(400).json({ error: `Giá trị của ${key} phải là boolean.` });
           return;
         }
-        patch[key] = val;
+        (patch as Record<string, boolean>)[key] = val;
       }
 
       const updated = options.processor.updateSettings(patch, caller.uid);
@@ -155,6 +218,7 @@ export function mountTaskNotificationRoutes(
   options: MountTaskNotificationRoutesOptions
 ): void {
   const handlers = createTaskNotificationAdminHandlers(options);
+  app.get('/api/notification-mode', handlers.handleGetMode);
   app.get('/api/admin/notification-settings', handlers.handleGet);
   app.put('/api/admin/notification-settings', handlers.handlePut);
 }

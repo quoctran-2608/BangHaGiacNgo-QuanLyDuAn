@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   DEFAULT_TASK_NOTIFICATION_SETTINGS,
+  resolveEffectiveNotificationMode,
   type TaskNotificationEventPayload,
+  type TaskNotificationMode,
   type TaskNotificationSettings,
 } from '../../shared/taskActivityEvents.js';
 
@@ -20,10 +22,29 @@ export interface TaskNotifierPersistedState {
   checkpointIso: string | null;
   processedEventIds: string[];
   retryQueue: PendingTaskRetry[];
+  droppedRetryCount: number;
+  lastRetryOverflowAtIso: string | null;
 }
 
-const MAX_PROCESSED_EVENT_IDS = 300;
-const MAX_RETRY_QUEUE_ITEMS = 50;
+export interface TaskNotifierStateStoreOptions {
+  maxProcessedEventIds?: number;
+  maxRetryQueueItems?: number;
+}
+
+export interface UpsertRetryResult {
+  queued: boolean;
+  evictedEventId: string | null;
+  prunedExpiredCount: number;
+}
+
+export interface RetryOverflowStats {
+  droppedRetryCount: number;
+  lastRetryOverflowAtIso: string | null;
+}
+
+const DEFAULT_MAX_PROCESSED_EVENT_IDS = 1000;
+const DEFAULT_MAX_RETRY_QUEUE_ITEMS = 50;
+const RETRY_EVENT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 export function resolveDefaultStateFilePath(): string {
   const fromEnv = (process.env.TASK_NOTIFIER_STATE_FILE ?? '').trim();
@@ -57,13 +78,22 @@ export function assertSafeStateFilePath(filePath: string): string {
   return resolved;
 }
 
+function parseMode(rawMode: unknown, fallbackEnabled: boolean): TaskNotificationMode {
+  if (rawMode === 'off' || rawMode === 'optional' || rawMode === 'auto') {
+    return rawMode;
+  }
+  return fallbackEnabled ? 'auto' : 'off';
+}
+
 function sanitizeSettings(raw: unknown): TaskNotificationSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...DEFAULT_TASK_NOTIFICATION_SETTINGS };
   }
   const obj = raw as Record<string, unknown>;
+  const mode = parseMode(obj.mode, obj.enabled === true);
   return {
-    enabled: obj.enabled === true,
+    mode,
+    enabled: mode !== 'off',
     activatedAt:
       typeof obj.activatedAt === 'string' && Number.isFinite(Date.parse(obj.activatedAt))
         ? new Date(obj.activatedAt).toISOString()
@@ -110,15 +140,19 @@ function createInitialState(): TaskNotifierPersistedState {
     checkpointIso: null,
     processedEventIds: [],
     retryQueue: [],
+    droppedRetryCount: 0,
+    lastRetryOverflowAtIso: null,
   };
 }
 
 export class TaskNotifierStateStore {
   private readonly filePath: string | null;
+  private readonly maxProcessedEventIds: number;
+  private readonly maxRetryQueueItems: number;
   private state: TaskNotifierPersistedState;
   private persisted = false;
 
-  constructor(filePath?: string) {
+  constructor(filePath?: string, options?: TaskNotifierStateStoreOptions) {
     let safePath: string | null = null;
     try {
       safePath = assertSafeStateFilePath(filePath ?? resolveDefaultStateFilePath());
@@ -126,6 +160,14 @@ export class TaskNotifierStateStore {
       safePath = null;
     }
     this.filePath = safePath;
+    this.maxProcessedEventIds = Math.max(
+      50,
+      options?.maxProcessedEventIds ?? DEFAULT_MAX_PROCESSED_EVENT_IDS
+    );
+    this.maxRetryQueueItems = Math.max(
+      1,
+      options?.maxRetryQueueItems ?? DEFAULT_MAX_RETRY_QUEUE_ITEMS
+    );
     this.state = this.loadFromDisk();
   }
 
@@ -145,6 +187,13 @@ export class TaskNotifierStateStore {
     return this.state.processedEventIds.includes(eventId);
   }
 
+  getOverflowStats(): RetryOverflowStats {
+    return {
+      droppedRetryCount: this.state.droppedRetryCount,
+      lastRetryOverflowAtIso: this.state.lastRetryOverflowAtIso,
+    };
+  }
+
   getRetryQueue(): PendingTaskRetry[] {
     return this.state.retryQueue.map((item) => ({
       ...item,
@@ -159,6 +208,7 @@ export class TaskNotifierStateStore {
     patch: Partial<
       Pick<
         TaskNotificationSettings,
+        | 'mode'
         | 'enabled'
         | 'notifyCreate'
         | 'notifyStatusAndComplete'
@@ -172,13 +222,21 @@ export class TaskNotifierStateStore {
     nowIso: string
   ): TaskNotificationSettings {
     const prev = this.state.settings;
-    const nextEnabled =
-      typeof patch.enabled === 'boolean' ? patch.enabled : prev.enabled;
+    const prevMode = resolveEffectiveNotificationMode(prev);
 
-    // When turning ON (false -> true), advance activatedAt & checkpoint to now so old
-    // historical tasks are never backfilled into Telegram.
+    let nextMode: TaskNotificationMode = prevMode;
+    if (patch.mode === 'off' || patch.mode === 'optional' || patch.mode === 'auto') {
+      nextMode = patch.mode;
+    } else if (typeof patch.enabled === 'boolean') {
+      nextMode = patch.enabled ? (prevMode === 'off' ? 'auto' : prevMode) : 'off';
+    }
+
+    const nextEnabled = nextMode !== 'off';
+
+    // When transitioning from OFF to OPTIONAL/AUTO, advance activatedAt & checkpoint
+    // to now so historical tasks are never backfilled into Telegram.
     let nextActivatedAt = prev.activatedAt;
-    if (nextEnabled && !prev.enabled) {
+    if (prevMode === 'off' && nextMode !== 'off') {
       nextActivatedAt = nowIso;
       if (
         !this.state.checkpointIso ||
@@ -189,6 +247,7 @@ export class TaskNotifierStateStore {
     }
 
     this.state.settings = {
+      mode: nextMode,
       enabled: nextEnabled,
       activatedAt: nextActivatedAt,
       notifyCreate:
@@ -234,28 +293,75 @@ export class TaskNotifierStateStore {
     }
   }
 
-  markEventProcessed(eventId: string): void {
+  private recordProcessedEventIdNoSave(eventId: string): void {
     if (!this.state.processedEventIds.includes(eventId)) {
       this.state.processedEventIds.push(eventId);
-      if (this.state.processedEventIds.length > MAX_PROCESSED_EVENT_IDS) {
+      if (this.state.processedEventIds.length > this.maxProcessedEventIds) {
         this.state.processedEventIds = this.state.processedEventIds.slice(
-          -MAX_PROCESSED_EVENT_IDS
+          -this.maxProcessedEventIds
         );
       }
     }
+  }
+
+  markEventProcessed(eventId: string): void {
+    this.recordProcessedEventIdNoSave(eventId);
     this.state.retryQueue = this.state.retryQueue.filter(
       (item) => item.event.eventId !== eventId
     );
     this.saveToDisk();
   }
 
-  upsertRetry(item: PendingTaskRetry): void {
-    const filtered = this.state.retryQueue.filter(
-      (existing) => existing.event.eventId !== item.event.eventId
+  upsertRetry(item: PendingTaskRetry, nowMs = Date.now()): UpsertRetryResult {
+    const existingIdx = this.state.retryQueue.findIndex(
+      (existing) => existing.event.eventId === item.event.eventId
     );
-    filtered.push(item);
-    this.state.retryQueue = filtered.slice(-MAX_RETRY_QUEUE_ITEMS);
+    if (existingIdx >= 0) {
+      this.state.retryQueue[existingIdx] = item;
+      this.saveToDisk();
+      return { queued: true, evictedEventId: null, prunedExpiredCount: 0 };
+    }
+
+    let prunedExpiredCount = 0;
+    if (this.state.retryQueue.length >= this.maxRetryQueueItems) {
+      const kept: PendingTaskRetry[] = [];
+      for (const existing of this.state.retryQueue) {
+        if (this.state.processedEventIds.includes(existing.event.eventId)) {
+          continue;
+        }
+        const occurredMs = Date.parse(existing.event.occurredAtIso);
+        if (
+          Number.isFinite(occurredMs) &&
+          nowMs - occurredMs > RETRY_EVENT_MAX_AGE_MS
+        ) {
+          this.recordProcessedEventIdNoSave(existing.event.eventId);
+          prunedExpiredCount += 1;
+          continue;
+        }
+        kept.push(existing);
+      }
+      this.state.retryQueue = kept;
+    }
+
+    let evictedEventId: string | null = null;
+    if (this.state.retryQueue.length >= this.maxRetryQueueItems) {
+      const oldest = this.state.retryQueue.shift();
+      if (oldest) {
+        evictedEventId = oldest.event.eventId;
+        // Mark evicted event as processed so polling will never re-queue it and oscillate.
+        this.recordProcessedEventIdNoSave(evictedEventId);
+        this.state.droppedRetryCount += 1;
+        this.state.lastRetryOverflowAtIso = new Date(nowMs).toISOString();
+      }
+    }
+
+    this.state.retryQueue.push(item);
     this.saveToDisk();
+    return {
+      queued: true,
+      evictedEventId,
+      prunedExpiredCount,
+    };
   }
 
   removeRetry(eventId: string): void {
@@ -289,7 +395,7 @@ export class TaskNotifierStateStore {
       const processedEventIds = Array.isArray(raw.processedEventIds)
         ? raw.processedEventIds
             .filter((v): v is string => typeof v === 'string' && v.length > 0)
-            .slice(-MAX_PROCESSED_EVENT_IDS)
+            .slice(-this.maxProcessedEventIds)
         : [];
       const retryQueue = Array.isArray(raw.retryQueue)
         ? (raw.retryQueue as PendingTaskRetry[])
@@ -302,8 +408,19 @@ export class TaskNotifierStateStore {
                 typeof item.attempts === 'number' &&
                 typeof item.nextAttemptAtIso === 'string'
             )
-            .slice(-MAX_RETRY_QUEUE_ITEMS)
+            .slice(-this.maxRetryQueueItems)
         : [];
+      const droppedRetryCount =
+        typeof raw.droppedRetryCount === 'number' &&
+        Number.isFinite(raw.droppedRetryCount) &&
+        raw.droppedRetryCount >= 0
+          ? Math.floor(raw.droppedRetryCount)
+          : 0;
+      const lastRetryOverflowAtIso =
+        typeof raw.lastRetryOverflowAtIso === 'string' &&
+        Number.isFinite(Date.parse(raw.lastRetryOverflowAtIso))
+          ? new Date(raw.lastRetryOverflowAtIso).toISOString()
+          : null;
 
       return {
         schemaVersion: 1,
@@ -311,6 +428,8 @@ export class TaskNotifierStateStore {
         checkpointIso,
         processedEventIds,
         retryQueue,
+        droppedRetryCount,
+        lastRetryOverflowAtIso,
       };
     } catch {
       return createInitialState();

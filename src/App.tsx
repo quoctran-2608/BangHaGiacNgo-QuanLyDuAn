@@ -92,6 +92,7 @@ import { ImportPreviewView } from './components/ImportPreviewView';
 import { AdminSettingsView } from './components/AdminSettingsView';
 import { TaskDetailDrawer } from './components/TaskDetailDrawer';
 import { NewTaskModal } from './components/NewTaskModal';
+import type { TaskNotificationMode } from '../shared/taskActivityEvents';
 
 interface ToastMessage {
   id: number;
@@ -193,6 +194,8 @@ export default function App() {
   const [authSettings, setAuthSettings] = useState<AuthSettings>({
     allowOpenGoogleLogin: false,
   });
+  const [telegramNotifyMode, setTelegramNotifyMode] =
+    useState<TaskNotificationMode>('off');
 
   const [route, setRoute] = useState<AppRoute>(() =>
     resolveInitialRouteFromSearch(
@@ -285,6 +288,7 @@ export default function App() {
         setMembers([]);
         setInvites([]);
         setAuthSettings({ allowOpenGoogleLogin: false });
+        setTelegramNotifyMode('off');
         setSelectedTaskId(null);
         setAuthLoading(false);
         return;
@@ -385,6 +389,46 @@ export default function App() {
       if (unsubAuthSettings) unsubAuthSettings();
     };
   }, [currentUser?.uid, currentUser?.role, currentUser?.isActive, showToast]);
+
+  // Fetch non-sensitive Telegram notification mode (OFF / OPTIONAL / AUTO) for UI opt-in checkboxes
+  useEffect(() => {
+    if (!currentUser || !currentUser.isActive) {
+      setTelegramNotifyMode('off');
+      return;
+    }
+    let cancelled = false;
+    const loadNotificationMode = async () => {
+      try {
+        const idToken = await auth.currentUser?.getIdToken();
+        if (!idToken) return;
+        const resp = await fetch('/api/notification-mode', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!resp.ok) return;
+        const data = (await resp.json().catch(() => ({}))) as {
+          mode?: TaskNotificationMode;
+        };
+        if (
+          !cancelled &&
+          (data.mode === 'off' ||
+            data.mode === 'optional' ||
+            data.mode === 'auto')
+        ) {
+          setTelegramNotifyMode(data.mode);
+        }
+      } catch {
+        // Fail closed to 'off' without disrupting normal task workflow
+        if (!cancelled) {
+          setTelegramNotifyMode('off');
+        }
+      }
+    };
+    void loadNotificationMode();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.uid, currentUser?.isActive]);
 
   // Dedicated member / directory subscription with explicit loading & error state
   useEffect(() => {
@@ -570,7 +614,8 @@ export default function App() {
   const handleSaveTask = async (
     taskId: string,
     patch: Partial<TaskItem>,
-    expectedVersion: number
+    expectedVersion: number,
+    options?: { notifyTelegram?: boolean }
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) {
       return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
@@ -580,7 +625,8 @@ export default function App() {
         taskId,
         patch,
         expectedVersion,
-        currentUser
+        currentUser,
+        options
       );
       showToast('success', `Đã lưu lên Firestore (v${newVersion})`);
       return { ok: true };
@@ -601,13 +647,14 @@ export default function App() {
 
   const handleAddComment = async (
     taskId: string,
-    content: string
+    content: string,
+    options?: { notifyTelegram?: boolean }
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) {
       return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
     }
     try {
-      await addCommentInFirestore(taskId, content, currentUser);
+      await addCommentInFirestore(taskId, content, currentUser, options);
       showToast('success', 'Đã đăng góp ý lên Firestore');
       return { ok: true };
     } catch (err) {
@@ -628,6 +675,7 @@ export default function App() {
     status: TaskStatus | null;
     nextStep: string | null;
     dueDate: string | null;
+    notifyTelegram?: boolean;
   }) => {
     if (!currentUser) return;
     const maxSort = tasks.reduce((max, t) => Math.max(max, t.sortOrder), -1);
@@ -1523,6 +1571,7 @@ export default function App() {
               onNavigateToCategories={() => setRoute('categories')}
               onNavigateToMembers={() => setRoute('members')}
               onNotify={showToast}
+              onNotificationModeChanged={setTelegramNotifyMode}
               importPanel={importPanel}
             />
           )}
@@ -1646,6 +1695,7 @@ export default function App() {
         currentUser={currentUser}
         members={members}
         directoryUnavailable={directoryState.status === 'error'}
+        telegramNotifyMode={telegramNotifyMode}
         onClose={() => setSelectedTaskId(null)}
         onSelectTask={(id) => setSelectedTaskId(id)}
         onSaveTask={handleSaveTask}
@@ -1663,6 +1713,7 @@ export default function App() {
         members={members}
         categories={categories}
         currentUser={currentUser}
+        telegramNotifyMode={telegramNotifyMode}
         onClose={() => setNewTaskParentId(undefined)}
         onCreateTask={handleCreateTask}
       />

@@ -1117,6 +1117,7 @@ export interface DispatchTaskOutcome {
   telegramMessageId: number | null;
   errorCode: string | null;
   nextRetryAt: string | null;
+  retryAfterSeconds: number | null;
 }
 
 export interface CoordinatorDependencies {
@@ -1423,12 +1424,29 @@ export class LunarReminderCoordinator {
     });
 
     if (!claim.claimed) {
+      const isRetryDeferral =
+        claim.reason === 'retry_backoff_active' ||
+        claim.reason === 'already_in_flight';
       const action: DispatchTaskOutcome['action'] =
         claim.record.status === 'delivery_unknown'
           ? 'delivery_unknown'
-          : claim.record.status === 'failed'
+          : claim.record.status === 'failed' || claim.record.status === 'expired'
             ? 'failed'
-            : 'skipped';
+            : isRetryDeferral
+              ? 'retry_scheduled'
+              : 'skipped';
+      const targetWaitIso =
+        claim.reason === 'retry_backoff_active'
+          ? claim.record.nextRetryAt
+          : claim.reason === 'already_in_flight'
+            ? claim.record.sendingLeaseUntil
+            : null;
+      const targetWaitMs = targetWaitIso ? Date.parse(targetWaitIso) : NaN;
+      const retryAfterSeconds = isRetryDeferral
+        ? Number.isFinite(targetWaitMs)
+          ? Math.max(5, Math.ceil((targetWaitMs - now.getTime()) / 1000))
+          : 15
+        : null;
       return {
         ok: claim.record.status === 'sent',
         action,
@@ -1444,6 +1462,7 @@ export class LunarReminderCoordinator {
           this.env.TASK_NOTIFY_HMAC_SECRET,
         ]),
         nextRetryAt: claim.record.nextRetryAt,
+        retryAfterSeconds,
       };
     }
 
@@ -1476,6 +1495,16 @@ export class LunarReminderCoordinator {
             ? 'delivery_unknown'
             : 'failed';
 
+    const nextRetryMs = finalRecord.nextRetryAt
+      ? Date.parse(finalRecord.nextRetryAt)
+      : NaN;
+    const retryAfterSeconds =
+      finalAction === 'retry_scheduled'
+        ? Number.isFinite(nextRetryMs)
+          ? Math.max(5, Math.ceil((nextRetryMs - finishedAt.getTime()) / 1000))
+          : Math.max(5, sendResult.retryAfterSeconds ?? 30)
+        : null;
+
     return {
       ok: finalRecord.status === 'sent',
       action: finalAction,
@@ -1491,6 +1520,7 @@ export class LunarReminderCoordinator {
         this.env.TASK_NOTIFY_HMAC_SECRET,
       ]),
       nextRetryAt: finalRecord.nextRetryAt,
+      retryAfterSeconds,
     };
   }
 }
