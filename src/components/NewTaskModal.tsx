@@ -25,8 +25,6 @@ import {
   isReplacedTemporaryAccountEmail,
   isTemporaryAccountEmail,
 } from '../utils/memberMapping';
-import type { TaskNotificationMode } from '../../shared/taskActivityEvents';
-
 interface NewTaskModalProps {
   isOpen: boolean;
   defaultParentId: string | null;
@@ -34,7 +32,7 @@ interface NewTaskModalProps {
   members: ProjectMember[];
   categories: CategoryItem[];
   currentUser: ProjectMember;
-  telegramNotifyMode?: TaskNotificationMode;
+  showTelegramOptIn?: boolean;
   onClose: () => void;
   onCreateTask: (input: {
     displayCode: string;
@@ -78,7 +76,7 @@ export const NewTaskModal: React.FC<NewTaskModalProps> = ({
   members,
   categories,
   currentUser,
-  telegramNotifyMode = 'off',
+  showTelegramOptIn = false,
   onClose,
   onCreateTask,
 }) => {
@@ -416,8 +414,9 @@ export const NewTaskModal: React.FC<NewTaskModalProps> = ({
         status,
         nextStep: nextStep.trim() || null,
         dueDate: dueDate || null,
-        notifyTelegram: telegramNotifyMode === 'optional' ? notifyTelegram : false,
+        notifyTelegram: showTelegramOptIn ? notifyTelegram : false,
       });
+      setNotifyTelegram(false);
       onClose();
     } catch (err) {
       setSubmitError(
@@ -1019,7 +1018,7 @@ export const NewTaskModal: React.FC<NewTaskModalProps> = ({
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  {telegramNotifyMode === 'optional' && (
+                  {showTelegramOptIn && (
                     <label className="inline-flex items-center gap-2 text-xs text-huyen-lam cursor-pointer select-none">
                       <input
                         type="checkbox"

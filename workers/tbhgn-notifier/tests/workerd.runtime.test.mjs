@@ -36,6 +36,7 @@ const { Miniflare, Response: MfResponse, convertV4MiniflareOptions } = require(
 const FAKE_BOT_TOKEN = '987654321:WORKERD_NATIVE_TEST_TOKEN_NEVER_PROD';
 const FAKE_CHAT_ID = '-1007776665554';
 const FAKE_HMAC_SECRET = 'workerd_native_hmac_secret_at_least_32_chars_01';
+const FAKE_TASK_HMAC_SECRET = 'workerd_task_notify_hmac_secret_at_least_32_c';
 
 function signHmac(secret, timestamp, nonce, method, pathname, bodyText) {
   const canonical = `${timestamp}.${nonce}.${method.toUpperCase()}.${pathname}.${bodyText}`;
@@ -53,11 +54,30 @@ function buildAdminHeaders(pathname, bodyText, nonce, timestampSec = Math.floor(
   };
 }
 
+function buildTaskNotifyHeaders(bodyText, nonce, timestampSec = Math.floor(Date.now() / 1000)) {
+  const ts = String(timestampSec);
+  const sig = signHmac(
+    FAKE_TASK_HMAC_SECRET,
+    ts,
+    nonce,
+    'POST',
+    '/internal/task-notify',
+    bodyText
+  );
+  return {
+    'Content-Type': 'application/json',
+    'x-tbhgn-timestamp': ts,
+    'x-tbhgn-nonce': nonce,
+    'x-tbhgn-signature': sig,
+  };
+}
+
 function createMiniflareInstance(options) {
   const {
     persistDir,
     enabled = 'false',
     adminTestSendEnabled = 'false',
+    taskNotifyEnabled = 'false',
     onOutbound,
   } = options;
 
@@ -84,6 +104,8 @@ function createMiniflareInstance(options) {
       LUNAR_REMINDER_RETENTION_DAYS: '400',
       TBHGN_APP_URL: 'https://duan.banghadengiacngo.io.vn',
       ADMIN_TEST_SEND_ENABLED: adminTestSendEnabled,
+      TASK_NOTIFY_ENABLED: taskNotifyEnabled,
+      TASK_NOTIFY_HMAC_SECRET: FAKE_TASK_HMAC_SECRET,
       TELEGRAM_BOT_TOKEN: FAKE_BOT_TOKEN,
       TELEGRAM_CHAT_ID: FAKE_CHAT_ID,
       ADMIN_HMAC_SECRET: FAKE_HMAC_SECRET,
@@ -497,6 +519,262 @@ test('Cloudflare wrangler dev --test-scheduled CLI smoke verification (ephemeral
         resolve();
       });
     });
+    fs.rmSync(persistDir, { recursive: true, force: true });
+  }
+});
+
+test('Cloudflare workerd native runtime: /internal/task-notify (disabled, HMAC, duplicate dedup, HTTP 429 retry, delivery_unknown, and DO isolation from Lunar)', async () => {
+  assert.ok(
+    fs.existsSync(DIST_ENTRY),
+    `Expected Wrangler dry-run bundle at ${DIST_ENTRY}. Run "npm run deploy:dry-run" first.`
+  );
+
+  const persistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tbhgn-workerd-task-'));
+  const capturedOutbound = [];
+  let outboundHandler = async (req) => {
+    const body = await req.json();
+    capturedOutbound.push({ url: req.url, body });
+    return new MfResponse(
+      JSON.stringify({ ok: true, result: { message_id: 7000 + capturedOutbound.length } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  };
+
+  let mfDisabled;
+  let mfEnabled;
+
+  try {
+    // 1. Disabled by default (TASK_NOTIFY_ENABLED=false) -> 503 TASK_NOTIFICATIONS_DISABLED, zero Telegram calls
+    mfDisabled = createMiniflareInstance({
+      persistDir,
+      enabled: 'false',
+      taskNotifyEnabled: 'false',
+      onOutbound: (req) => outboundHandler(req),
+    });
+
+    const samplePayload = {
+      eventId: 'evt_task_workerd_01_log_v1_tg_a1',
+      eventKind: 'created',
+      taskId: 'task_workerd_01',
+      displayCode: '1.1',
+      taskTitle: 'Biên tập chương 1 (workerd test)',
+      actorName: 'Quốc Trần',
+      occurredAtIso: '2026-04-12T03:00:00.000Z',
+      changes: {
+        statusTo: 'Đang làm',
+        dueDateTo: '20/04/2026',
+        assigneesText: 'Minh An',
+      },
+    };
+    const sampleBody = JSON.stringify(samplePayload);
+
+    const disabledRes = await mfDisabled.dispatchFetch(
+      'https://tbhgn-notifier.local/internal/task-notify',
+      {
+        method: 'POST',
+        headers: buildTaskNotifyHeaders(sampleBody, 'task_wd_nonce_disabled_01'),
+        body: sampleBody,
+      }
+    );
+    assert.equal(disabledRes.status, 503);
+    const disabledJson = await disabledRes.json();
+    assert.equal(disabledJson.errorCode, 'TASK_NOTIFICATIONS_DISABLED');
+    assert.equal(capturedOutbound.length, 0);
+
+    await mfDisabled.dispose();
+    mfDisabled = null;
+
+    // 2. Enabled instance (TASK_NOTIFY_ENABLED=true)
+    mfEnabled = createMiniflareInstance({
+      persistDir,
+      enabled: 'false',
+      taskNotifyEnabled: 'true',
+      onOutbound: (req) => outboundHandler(req),
+    });
+
+    // 2a. Missing / invalid HMAC -> 401
+    const unauthRes = await mfEnabled.dispatchFetch(
+      'https://tbhgn-notifier.local/internal/task-notify',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: sampleBody,
+      }
+    );
+    assert.equal(unauthRes.status, 401);
+
+    const badSigRes = await mfEnabled.dispatchFetch(
+      'https://tbhgn-notifier.local/internal/task-notify',
+      {
+        method: 'POST',
+        headers: {
+          ...buildTaskNotifyHeaders(sampleBody, 'task_wd_nonce_badsig_01'),
+          'x-tbhgn-signature': '0'.repeat(64),
+        },
+        body: sampleBody,
+      }
+    );
+    assert.equal(badSigRes.status, 401);
+
+    // 2b. Valid HMAC -> 200 sent with deep link /?view=tasks&task=task_workerd_01
+    const sentRes = await mfEnabled.dispatchFetch(
+      'https://tbhgn-notifier.local/internal/task-notify',
+      {
+        method: 'POST',
+        headers: buildTaskNotifyHeaders(sampleBody, 'task_wd_nonce_valid_001'),
+        body: sampleBody,
+      }
+    );
+    assert.equal(sentRes.status, 200);
+    const sentJson = await sentRes.json();
+    assert.equal(sentJson.ok, true);
+    assert.equal(sentJson.action, 'sent');
+    assert.equal(capturedOutbound.length, 1);
+    assert.equal(
+      capturedOutbound[0].body.reply_markup.inline_keyboard[0][0].url,
+      'https://duan.banghadengiacngo.io.vn/?view=tasks&task=task_workerd_01'
+    );
+
+    // 2c. Replay exact same nonce -> 409 NONCE_REPLAYED
+    const replayRes = await mfEnabled.dispatchFetch(
+      'https://tbhgn-notifier.local/internal/task-notify',
+      {
+        method: 'POST',
+        headers: buildTaskNotifyHeaders(sampleBody, 'task_wd_nonce_valid_001'),
+        body: sampleBody,
+      }
+    );
+    assert.equal(replayRes.status, 409);
+
+    // 2d. Duplicate eventId with fresh nonce -> 200 skipped (already_sent), zero duplicate send
+    const dupRes = await mfEnabled.dispatchFetch(
+      'https://tbhgn-notifier.local/internal/task-notify',
+      {
+        method: 'POST',
+        headers: buildTaskNotifyHeaders(sampleBody, 'task_wd_nonce_valid_002'),
+        body: sampleBody,
+      }
+    );
+    assert.equal(dupRes.status, 200);
+    const dupJson = await dupRes.json();
+    assert.equal(dupJson.action, 'skipped');
+    assert.equal(dupJson.claimReason, 'already_sent');
+    assert.equal(capturedOutbound.length, 1);
+
+    // 3. HTTP 429 rate-limit -> 429 retry_scheduled + Retry-After, immediate retry returns 429 retry_backoff_active
+    const payload429 = {
+      ...samplePayload,
+      eventId: 'evt_task_workerd_429_log_v2_tg_b2',
+      taskId: 'task_workerd_429',
+    };
+    const body429 = JSON.stringify(payload429);
+
+    outboundHandler = async (req) => {
+      const body = await req.json();
+      capturedOutbound.push({ url: req.url, body });
+      return new MfResponse(
+        JSON.stringify({
+          ok: false,
+          error_code: 429,
+          description: 'Too Many Requests: retry after 12',
+          parameters: { retry_after: 12 },
+        }),
+        { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '12' } }
+      );
+    };
+
+    const rateRes = await mfEnabled.dispatchFetch(
+      'https://tbhgn-notifier.local/internal/task-notify',
+      {
+        method: 'POST',
+        headers: buildTaskNotifyHeaders(body429, 'task_wd_nonce_429_00001'),
+        body: body429,
+      }
+    );
+    assert.equal(rateRes.status, 429);
+    const rateJson = await rateRes.json();
+    assert.equal(rateJson.action, 'retry_scheduled');
+    assert.equal(rateJson.deliveryStatus, 'retry_pending');
+    assert.ok(Number(rateRes.headers.get('retry-after')) >= 12);
+    assert.equal(capturedOutbound.length, 2);
+
+    // Immediate re-dispatch while DO backoff is active -> 429 retry_backoff_active, zero extra Telegram call
+    const earlyRetryRes = await mfEnabled.dispatchFetch(
+      'https://tbhgn-notifier.local/internal/task-notify',
+      {
+        method: 'POST',
+        headers: buildTaskNotifyHeaders(body429, 'task_wd_nonce_429_00002'),
+        body: body429,
+      }
+    );
+    assert.equal(earlyRetryRes.status, 429);
+    const earlyRetryJson = await earlyRetryRes.json();
+    assert.equal(earlyRetryJson.action, 'retry_scheduled');
+    assert.equal(earlyRetryJson.claimReason, 'retry_backoff_active');
+    assert.equal(capturedOutbound.length, 2);
+
+    // 4. Ambiguous upstream failure -> delivery_unknown (NEVER blindly resent!)
+    const payloadUnknown = {
+      ...samplePayload,
+      eventId: 'evt_task_workerd_unk_log_v3_tg_c3',
+      taskId: 'task_workerd_unk',
+    };
+    const bodyUnknown = JSON.stringify(payloadUnknown);
+
+    outboundHandler = async (req) => {
+      const body = await req.json();
+      capturedOutbound.push({ url: req.url, body });
+      return new MfResponse('upstream gateway timeout', { status: 504 });
+    };
+
+    const unkRes = await mfEnabled.dispatchFetch(
+      'https://tbhgn-notifier.local/internal/task-notify',
+      {
+        method: 'POST',
+        headers: buildTaskNotifyHeaders(bodyUnknown, 'task_wd_nonce_unk_00001'),
+        body: bodyUnknown,
+      }
+    );
+    assert.equal(unkRes.status, 502);
+    const unkJson = await unkRes.json();
+    assert.equal(unkJson.action, 'delivery_unknown');
+    assert.equal(unkJson.deliveryStatus, 'delivery_unknown');
+    assert.equal(capturedOutbound.length, 3);
+
+    // Re-dispatch unknown event -> 200 skipped (delivery_unknown), zero extra Telegram call
+    const unkAgainRes = await mfEnabled.dispatchFetch(
+      'https://tbhgn-notifier.local/internal/task-notify',
+      {
+        method: 'POST',
+        headers: buildTaskNotifyHeaders(bodyUnknown, 'task_wd_nonce_unk_00002'),
+        body: bodyUnknown,
+      }
+    );
+    assert.equal(unkAgainRes.status, 200);
+    const unkAgainJson = await unkAgainRes.json();
+    assert.equal(unkAgainJson.action, 'skipped');
+    assert.equal(unkAgainJson.claimReason, 'delivery_unknown');
+    assert.equal(capturedOutbound.length, 3);
+
+    // 5. Strict DO isolation: Lunar DO (`tbhgn-lunar-primary`) via /admin/status must have ZERO task records
+    const statusBody = JSON.stringify({ limit: 20 });
+    const lunarStatusRes = await mfEnabled.dispatchFetch(
+      'https://tbhgn-notifier.local/admin/status',
+      {
+        method: 'POST',
+        headers: buildAdminHeaders('/admin/status', statusBody, 'task_wd_lunar_iso_0001'),
+        body: statusBody,
+      }
+    );
+    assert.equal(lunarStatusRes.status, 200);
+    const lunarStatus = await lunarStatusRes.json();
+    assert.equal(lunarStatus.ok, true);
+    assert.equal(lunarStatus.statusReport.deliveries.length, 0);
+    assert.equal(lunarStatus.statusReport.counts.sent, 0);
+    assert.equal(lunarStatus.statusReport.counts.delivery_unknown, 0);
+  } finally {
+    if (mfDisabled) await mfDisabled.dispose();
+    if (mfEnabled) await mfEnabled.dispose();
     fs.rmSync(persistDir, { recursive: true, force: true });
   }
 });

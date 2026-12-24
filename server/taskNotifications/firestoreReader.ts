@@ -58,6 +58,10 @@ export interface TaskNotificationFirestoreReader {
     cursor?: FirestorePaginationCursor | null
   ): Promise<FirestorePaginatedResult<TaskItem>>;
   listTaskActivityLogs(taskId: string, limit?: number): Promise<ActivityLog[]>;
+  listTaskActivityLogsSince?(
+    taskId: string,
+    sinceIso: string
+  ): Promise<ActivityLog[]>;
   listRecentCommentActivityLogs(
     sinceIso: string,
     limit?: number
@@ -393,7 +397,68 @@ export function createTaskNotificationFirestoreReader(
         );
         if (mapped) logs.push(mapped);
       }
-      return logs.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+      return logs.sort((a, b) => {
+        const diff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
+        if (Number.isFinite(diff) && diff !== 0) return diff;
+        return a.id.localeCompare(b.id);
+      });
+    },
+
+    async listTaskActivityLogsSince(
+      taskId: string,
+      sinceIso: string
+    ): Promise<ActivityLog[]> {
+      const sinceMs = Date.parse(sinceIso);
+      const maxPages = 20;
+      const pageSize = 100;
+      const collected: ActivityLog[] = [];
+      let pageToken: string | undefined;
+
+      for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+        let url = `${documentsBase}/tasks/${encodeURIComponent(
+          taskId
+        )}/activityLogs?pageSize=${pageSize}&orderBy=createdAt%20desc`;
+        if (pageToken) {
+          url += `&pageToken=${encodeURIComponent(pageToken)}`;
+        }
+
+        const resp = await authedFetch(url, { method: 'GET' });
+        if (resp.status === 404) break;
+        if (!resp.ok) {
+          throw new Error(`Firestore activityLogs read failed (${resp.status})`);
+        }
+        const data = (await resp.json()) as {
+          documents?: FirestoreDocument[];
+          nextPageToken?: string;
+        };
+
+        let reachedOlderThanSince = false;
+        for (const doc of data.documents ?? []) {
+          if (!doc.fields) continue;
+          const mapped = mapDecodedActivityLog(
+            doc.name,
+            decodeFirestoreFields(doc.fields as Record<string, never>)
+          );
+          if (!mapped) continue;
+          const createdMs = Date.parse(mapped.createdAt);
+          if (Number.isFinite(sinceMs) && Number.isFinite(createdMs) && createdMs < sinceMs) {
+            reachedOlderThanSince = true;
+            continue;
+          }
+          collected.push(mapped);
+        }
+
+        if (reachedOlderThanSince || !data.nextPageToken) {
+          break;
+        }
+        pageToken = data.nextPageToken;
+      }
+
+      return collected.sort((a, b) => {
+        const diff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
+        if (Number.isFinite(diff) && diff !== 0) return diff;
+        return a.id.localeCompare(b.id);
+      });
     },
 
     listRecentCommentActivityLogsPage,

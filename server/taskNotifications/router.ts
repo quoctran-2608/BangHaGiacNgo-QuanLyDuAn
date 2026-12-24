@@ -1,10 +1,12 @@
 import express, { type Request, type Response } from 'express';
 import {
-  resolveEffectiveNotificationMode,
-  type TaskNotificationMode,
-  type TaskNotificationSettings,
+  isValidTaskNotificationMode,
+  TASK_NOTIFICATION_EVENT_MODE_KEYS,
+  type TaskNotificationEventKey,
+  type TaskNotificationEventModes,
 } from '../../shared/taskActivityEvents.js';
 import type { TaskNotificationProcessor } from './processor.js';
+import type { TaskNotificationSettingsPatch } from './stateStore.js';
 
 export interface MountTaskNotificationRoutesOptions {
   processor: TaskNotificationProcessor;
@@ -14,17 +16,7 @@ export interface MountTaskNotificationRoutesOptions {
   verifyAdminRole?: (uid: string, idToken: string) => Promise<boolean>;
 }
 
-const BOOLEAN_SETTING_KEYS = new Set([
-  'enabled',
-  'notifyCreate',
-  'notifyStatusAndComplete',
-  'notifyAssignee',
-  'notifyDueDate',
-  'notifyComment',
-  'notifyArchiveRestore',
-]);
-
-const VALID_MODES = new Set<TaskNotificationMode>(['off', 'optional', 'auto']);
+const VALID_EVENT_MODE_KEY_SET = new Set<string>(TASK_NOTIFICATION_EVENT_MODE_KEYS);
 
 async function defaultVerifyAdminInFirestore(
   projectId: string,
@@ -127,22 +119,13 @@ export function createTaskNotificationAdminHandlers(
 
       const settings = options.processor.getSettings();
       const runtime = options.processor.getRuntimeStatus();
-      const configuredMode = resolveEffectiveNotificationMode(settings);
-      // Only expose optional/auto mode to the UI when the server processor is enabled.
-      const effectiveMode: TaskNotificationMode = runtime.serverEnvEnabled
-        ? configuredMode
-        : 'off';
+      const effectiveEnabled = runtime.serverEnvEnabled && settings.enabled;
 
       res.status(200).json({
         ok: true,
-        mode: effectiveMode,
+        enabled: effectiveEnabled,
         serverEnvEnabled: runtime.serverEnvEnabled,
-        notifyCreate: settings.notifyCreate,
-        notifyStatusAndComplete: settings.notifyStatusAndComplete,
-        notifyAssignee: settings.notifyAssignee,
-        notifyDueDate: settings.notifyDueDate,
-        notifyComment: settings.notifyComment,
-        notifyArchiveRestore: settings.notifyArchiveRestore,
+        eventModes: settings.eventModes,
       });
     },
 
@@ -167,40 +150,41 @@ export function createTaskNotificationAdminHandlers(
         return;
       }
 
-      const patch: Partial<
-        Pick<
-          TaskNotificationSettings,
-          | 'mode'
-          | 'enabled'
-          | 'notifyCreate'
-          | 'notifyStatusAndComplete'
-          | 'notifyAssignee'
-          | 'notifyDueDate'
-          | 'notifyComment'
-          | 'notifyArchiveRestore'
-        >
-      > = {};
+      const patch: TaskNotificationSettingsPatch = {};
 
       for (const [key, val] of Object.entries(body as Record<string, unknown>)) {
-        if (key === 'mode') {
-          if (typeof val !== 'string' || !VALID_MODES.has(val as TaskNotificationMode)) {
-            res.status(400).json({
-              error: 'Chế độ thông báo phải là off, optional hoặc auto.',
-            });
+        if (key === 'enabled') {
+          if (typeof val !== 'boolean') {
+            res.status(400).json({ error: 'Giá trị của enabled phải là boolean.' });
             return;
           }
-          patch.mode = val as TaskNotificationMode;
+          patch.enabled = val;
           continue;
         }
-        if (!BOOLEAN_SETTING_KEYS.has(key)) {
-          res.status(400).json({ error: `Trường cấu hình không được hỗ trợ: ${key}` });
-          return;
+        if (key === 'eventModes') {
+          if (!val || typeof val !== 'object' || Array.isArray(val)) {
+            res.status(400).json({ error: 'Trường eventModes phải là một đối tượng hợp lệ.' });
+            return;
+          }
+          const modesPatch: Partial<TaskNotificationEventModes> = {};
+          for (const [evKey, evMode] of Object.entries(val as Record<string, unknown>)) {
+            if (!VALID_EVENT_MODE_KEY_SET.has(evKey)) {
+              res.status(400).json({ error: `Loại sự kiện không được hỗ trợ: ${evKey}` });
+              return;
+            }
+            if (!isValidTaskNotificationMode(evMode)) {
+              res.status(400).json({
+                error: `Chế độ của ${evKey} phải là off, optional hoặc auto.`,
+              });
+              return;
+            }
+            modesPatch[evKey as TaskNotificationEventKey] = evMode;
+          }
+          patch.eventModes = modesPatch;
+          continue;
         }
-        if (typeof val !== 'boolean') {
-          res.status(400).json({ error: `Giá trị của ${key} phải là boolean.` });
-          return;
-        }
-        (patch as Record<string, boolean>)[key] = val;
+        res.status(400).json({ error: `Trường cấu hình không được hỗ trợ: ${key}` });
+        return;
       }
 
       const updated = options.processor.updateSettings(patch, caller.uid);

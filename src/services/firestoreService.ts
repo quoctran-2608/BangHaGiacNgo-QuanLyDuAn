@@ -1254,7 +1254,7 @@ export async function addCommentInFirestore(
   options?: { notifyTelegram?: boolean }
 ): Promise<void> {
   const cmtId = buildCommentActivityLogId(
-    String(Date.now()),
+    generateUniqueSuffix(),
     Boolean(options?.notifyTelegram)
   );
   const cmtRef = doc(db, 'tasks', taskId, 'comments', cmtId);

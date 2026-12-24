@@ -65,7 +65,6 @@ import { isReplacedTemporaryAccountEmail } from '../utils/memberMapping';
 import { CategoryChip } from './CategoryChip';
 import { ReviewBadge } from './ReviewBadge';
 import { StatusBadge } from './StatusBadge';
-import type { TaskNotificationMode } from '../../shared/taskActivityEvents';
 
 interface TaskDetailDrawerProps {
   task: TaskItem | null;
@@ -74,7 +73,8 @@ interface TaskDetailDrawerProps {
   currentUser: ProjectMember;
   members: ProjectMember[];
   directoryUnavailable?: boolean;
-  telegramNotifyMode?: TaskNotificationMode;
+  showSaveTelegramOptIn?: boolean;
+  showCommentTelegramOptIn?: boolean;
   onClose: () => void;
   onSelectTask: (taskId: string) => void;
   onSaveTask: (
@@ -136,7 +136,8 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   currentUser,
   members,
   directoryUnavailable = false,
-  telegramNotifyMode = 'off',
+  showSaveTelegramOptIn = false,
+  showCommentTelegramOptIn = false,
   onClose,
   onSelectTask,
   onSaveTask,
@@ -521,6 +522,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   const startEditingToAddLink = (group: 'reference' | 'result') => {
     if (!canEdit) return;
     syncDraftFromTask(task);
+    setNotifyTelegramOnSave(false);
     setSaveFeedback(null);
     setConflictError(null);
     setPendingAction(null);
@@ -533,6 +535,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
   const startEditingAndFocusLink = (linkId: string) => {
     if (!canEdit) return;
     syncDraftFromTask(task);
+    setNotifyTelegramOnSave(false);
     setSaveFeedback(null);
     setConflictError(null);
     setPendingAction(null);
@@ -684,8 +687,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
           };
 
       const res = await onSaveTask(task.id, patch, loadedVersion, {
-        notifyTelegram:
-          telegramNotifyMode === 'optional' ? notifyTelegramOnSave : false,
+        notifyTelegram: showSaveTelegramOptIn ? notifyTelegramOnSave : false,
       });
       if (!res.ok) {
         const msg =
@@ -876,8 +878,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
     setCommentError(null);
     try {
       const res = await onAddComment(task.id, content, {
-        notifyTelegram:
-          telegramNotifyMode === 'optional' ? notifyTelegramOnComment : false,
+        notifyTelegram: showCommentTelegramOptIn ? notifyTelegramOnComment : false,
       });
       if (res.ok) {
         setCommentText('');
@@ -2517,7 +2518,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
                     </div>
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    {telegramNotifyMode === 'optional' ? (
+                    {showCommentTelegramOptIn ? (
                       <label className="inline-flex items-center gap-2 text-xs text-huyen-lam cursor-pointer select-none">
                         <input
                           type="checkbox"
@@ -2671,7 +2672,7 @@ export const TaskDetailDrawer: React.FC<TaskDetailDrawerProps> = ({
               </div>
             ) : isEditing && canEdit ? (
               <div className="space-y-2">
-                {telegramNotifyMode === 'optional' && (
+                {showSaveTelegramOptIn && (
                   <label className="inline-flex items-center gap-2 text-xs text-huyen-lam cursor-pointer select-none">
                     <input
                       type="checkbox"

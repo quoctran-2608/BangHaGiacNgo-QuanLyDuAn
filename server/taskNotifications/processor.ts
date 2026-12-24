@@ -1,16 +1,22 @@
 import crypto from 'node:crypto';
 import {
   buildTaskNotificationFromActivityLog,
-  resolveEffectiveNotificationMode,
   type TaskNotificationEventPayload,
-  type TaskNotificationMode,
   type TaskNotificationSettings,
 } from '../../shared/taskActivityEvents.js';
 import type {
   FirestorePaginationCursor,
   TaskNotificationFirestoreReader,
 } from './firestoreReader.js';
-import type { TaskNotifierStateStore } from './stateStore.js';
+
+export type TaskNotifierBridgeMode =
+  | 'disabled'
+  | 'service_account_file'
+  | 'metadata';
+import type {
+  TaskNotificationSettingsPatch,
+  TaskNotifierStateStore,
+} from './stateStore.js';
 
 export const DEFAULT_TASK_NOTIFY_WORKER_URL =
   'https://tbhgn-notifier-worker.tieuphongdaonhan01051974.workers.dev/internal/task-notify';
@@ -28,14 +34,16 @@ const MAX_PAGES_PER_TICK = 5;
 
 export interface TaskNotifierRuntimeStatus {
   serverEnvEnabled: boolean;
-  mode: TaskNotificationMode;
+  enabled: boolean;
   workerConfigured: boolean;
   firestoreBridgeReady: boolean;
   statePersisted: boolean;
   pollIntervalMs: number;
   checkpointIso: string | null;
   pendingRetries: number;
-  droppedRetryCount: number;
+  maxRetryQueueItems: number;
+  retryQueueFull: boolean;
+  prunedExpiredRetryCount: number;
   lastRetryOverflowAtIso: string | null;
 }
 
@@ -145,21 +153,28 @@ function extractRetryAfterSeconds(
   return undefined;
 }
 
-export function parseTaskNotifierEnvConfig(): {
+/**
+ * Parses Task Notifier environment configuration.
+ * - Safe disabled defaults (`TASK_NOTIFIER_ENABLED=false`, `bridgeMode='disabled'`).
+ * - Strictly independent of MCP Firestore Bridge env vars (`MCP_FIRESTORE_BRIDGE_MODE`,
+ *   `MCP_FIRESTORE_CREDENTIALS_FILE` are NEVER read or used as fallback).
+ */
+export function parseTaskNotifierEnvConfig(
+  env: NodeJS.ProcessEnv = process.env
+): {
   serverEnvEnabled: boolean;
   workerUrl: string;
   hmacSecret: string;
   pollIntervalMs: number;
+  bridgeMode: TaskNotifierBridgeMode;
+  credentialsFile: string | undefined;
 } {
-  const rawEnabled = (process.env.TASK_NOTIFIER_ENABLED ?? 'false')
-    .trim()
-    .toLowerCase();
+  const rawEnabled = (env.TASK_NOTIFIER_ENABLED ?? 'false').trim().toLowerCase();
   const serverEnvEnabled =
     rawEnabled === 'true' || rawEnabled === '1' || rawEnabled === 'yes';
 
   const rawUrl =
-    (process.env.TASK_NOTIFIER_WORKER_URL ?? '').trim() ||
-    DEFAULT_TASK_NOTIFY_WORKER_URL;
+    (env.TASK_NOTIFIER_WORKER_URL ?? '').trim() || DEFAULT_TASK_NOTIFY_WORKER_URL;
   let workerUrl = DEFAULT_TASK_NOTIFY_WORKER_URL;
   try {
     workerUrl = validateTaskWorkerUrl(rawUrl, false);
@@ -167,21 +182,32 @@ export function parseTaskNotifierEnvConfig(): {
     workerUrl = DEFAULT_TASK_NOTIFY_WORKER_URL;
   }
 
-  const hmacSecret = (process.env.TASK_NOTIFY_HMAC_SECRET ?? '').trim();
+  const hmacSecret = (env.TASK_NOTIFY_HMAC_SECRET ?? '').trim();
 
-  const rawPoll = Number.parseInt(
-    (process.env.TASK_NOTIFIER_POLL_INTERVAL_MS ?? '').trim(),
-    10
-  );
+  const rawPoll = Number.parseInt((env.TASK_NOTIFIER_POLL_INTERVAL_MS ?? '').trim(), 10);
   const pollIntervalMs = Number.isFinite(rawPoll)
     ? Math.min(MAX_POLL_INTERVAL_MS, Math.max(MIN_POLL_INTERVAL_MS, rawPoll))
     : DEFAULT_POLL_INTERVAL_MS;
+
+  const rawBridgeMode = serverEnvEnabled
+    ? (env.TASK_NOTIFIER_FIRESTORE_BRIDGE_MODE ?? 'disabled').trim().toLowerCase()
+    : 'disabled';
+  const bridgeMode: TaskNotifierBridgeMode =
+    rawBridgeMode === 'service_account_file' || rawBridgeMode === 'metadata'
+      ? rawBridgeMode
+      : 'disabled';
+  const credentialsFile =
+    bridgeMode === 'service_account_file'
+      ? (env.TASK_NOTIFIER_FIRESTORE_CREDENTIALS_FILE ?? '').trim() || undefined
+      : undefined;
 
   return {
     serverEnvEnabled,
     workerUrl,
     hmacSecret,
     pollIntervalMs,
+    bridgeMode,
+    credentialsFile,
   };
 }
 
@@ -193,14 +219,26 @@ export interface TickSummary {
   retried: number;
   unknown: number;
   failed: number;
-  overflowDropped: number;
+  prunedExpiredRetries: number;
+  pausedForBacklog: boolean;
+}
+
+function compareLogsAsc(
+  a: { createdAt: string; id: string },
+  b: { createdAt: string; id: string }
+): number {
+  const diff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
+  if (Number.isFinite(diff) && diff !== 0) return diff;
+  return a.id.localeCompare(b.id);
 }
 
 /**
  * Lightweight, self-contained background processor integrated into Express.
  * - Strictly single-flight (no overlapping ticks).
  * - Never crashes Express on Firestore/Worker/Telegram outages.
- * - Default OFF until server env + Admin mode (OPTIONAL/AUTO) + credentials are active.
+ * - Default OFF until server env + Admin master switch + credentials are active.
+ * - Backpressure on full retry queue: never evicts valid retries, pauses new ingestion,
+ *   and never advances checkpoint past uncommitted events.
  */
 export class TaskNotificationProcessor {
   private readonly stateStore: TaskNotifierStateStore;
@@ -231,18 +269,20 @@ export class TaskNotificationProcessor {
 
   getRuntimeStatus(): TaskNotifierRuntimeStatus {
     const settings = this.stateStore.getSettings();
-    const overflow = this.stateStore.getOverflowStats();
+    const queueStats = this.stateStore.getRetryQueueStats();
     return {
       serverEnvEnabled: this.serverEnvEnabled,
-      mode: resolveEffectiveNotificationMode(settings),
+      enabled: settings.enabled,
       workerConfigured: this.hmacSecret.length >= 16,
       firestoreBridgeReady: this.reader.ready,
       statePersisted: this.stateStore.isPersisted,
       pollIntervalMs: this.pollIntervalMs,
       checkpointIso: this.stateStore.getCheckpointIso(),
-      pendingRetries: this.stateStore.getRetryQueue().length,
-      droppedRetryCount: overflow.droppedRetryCount,
-      lastRetryOverflowAtIso: overflow.lastRetryOverflowAtIso,
+      pendingRetries: queueStats.pendingRetries,
+      maxRetryQueueItems: queueStats.maxRetryQueueItems,
+      retryQueueFull: queueStats.pendingRetries >= queueStats.maxRetryQueueItems,
+      prunedExpiredRetryCount: queueStats.prunedExpiredRetryCount,
+      lastRetryOverflowAtIso: queueStats.lastRetryOverflowAtIso,
     };
   }
 
@@ -251,7 +291,7 @@ export class TaskNotificationProcessor {
   }
 
   updateSettings(
-    patch: Parameters<TaskNotifierStateStore['updateSettings']>[0],
+    patch: TaskNotificationSettingsPatch,
     actorUid: string
   ): TaskNotificationSettings {
     return this.stateStore.updateSettings(
@@ -294,7 +334,8 @@ export class TaskNotificationProcessor {
         retried: 0,
         unknown: 0,
         failed: 0,
-        overflowDropped: 0,
+        prunedExpiredRetries: 0,
+        pausedForBacklog: false,
       };
     }
 
@@ -306,13 +347,13 @@ export class TaskNotificationProcessor {
       retried: 0,
       unknown: 0,
       failed: 0,
-      overflowDropped: 0,
+      prunedExpiredRetries: 0,
+      pausedForBacklog: false,
     };
 
     try {
       const settings = this.stateStore.getSettings();
-      const effectiveMode = resolveEffectiveNotificationMode(settings);
-      if (!this.serverEnvEnabled || effectiveMode === 'off') {
+      if (!this.serverEnvEnabled || !settings.enabled) {
         summary.skippedReason = !this.serverEnvEnabled
           ? 'server_env_disabled'
           : 'admin_setting_disabled';
@@ -342,7 +383,9 @@ export class TaskNotificationProcessor {
 
       const checkpointMs = Date.parse(checkpointIso);
 
-      // Step 1: Process due items in retry queue first
+      // Step 1: Prune truly expired (>24h) retries first, then prioritize draining due retry backlog.
+      summary.prunedExpiredRetries += this.stateStore.pruneExpiredRetries(nowMs);
+
       const dueRetries = this.stateStore
         .getRetryQueue()
         .filter((item) => Date.parse(item.nextAttemptAtIso) <= nowMs);
@@ -354,6 +397,18 @@ export class TaskNotificationProcessor {
         }
         summary.dispatched += 1;
         await this.deliverWithRetryTracking(retryItem.event, retryItem.attempts, summary);
+      }
+
+      // Backpressure guard: if retry queue is still full after draining due retries,
+      // pause ingesting new events and NEVER advance checkpoint past unread events.
+      if (this.stateStore.isRetryQueueFull(this.now())) {
+        const stats = this.stateStore.getRetryQueueStats();
+        summary.pausedForBacklog = true;
+        summary.skippedReason = 'retry_queue_full';
+        console.warn(
+          `[TBHGN TaskNotifier] Retry queue is full (${stats.pendingRetries}/${stats.maxRetryQueueItems}). Pausing new event ingestion and holding checkpoint at ${checkpointIso} until backlog drains.`
+        );
+        return summary;
       }
 
       // Step 2: Paginated scan of tasks updated at or after checkpointIso
@@ -402,7 +457,9 @@ export class TaskNotificationProcessor {
           if (!task.isTestRecord) {
             let logs: Awaited<ReturnType<TaskNotificationFirestoreReader['listTaskActivityLogs']>>;
             try {
-              logs = await this.reader.listTaskActivityLogs(task.id, 30);
+              logs = this.reader.listTaskActivityLogsSince
+                ? await this.reader.listTaskActivityLogsSince(task.id, checkpointIso)
+                : await this.reader.listTaskActivityLogs(task.id, 100);
             } catch (err) {
               // Stop immediately without advancing checkpoint past the failed task.
               taskScanAborted = true;
@@ -413,7 +470,9 @@ export class TaskNotificationProcessor {
               break;
             }
 
-            for (const log of logs) {
+            const sortedLogs = [...logs].sort(compareLogsAsc);
+
+            for (const log of sortedLogs) {
               const logCreatedMs = log.createdAt ? Date.parse(log.createdAt) : NaN;
               if (!Number.isFinite(logCreatedMs)) continue;
               // Use >= so same-millisecond boundary events are never dropped;
@@ -430,10 +489,25 @@ export class TaskNotificationProcessor {
                 settings,
               });
               if (!event) continue;
-              if (this.stateStore.hasProcessedEvent(event.eventId)) continue;
+              if (
+                this.stateStore.hasProcessedEvent(event.eventId) ||
+                this.stateStore.hasPendingRetry(event.eventId)
+              ) {
+                continue;
+              }
 
               summary.dispatched += 1;
-              await this.deliverWithRetryTracking(event, 0, summary);
+              const deliveryRes = await this.deliverWithRetryTracking(event, 0, summary);
+              if (deliveryRes.queueFull) {
+                // Retry queue just hit capacity; abort scan immediately without advancing
+                // checkpoint past this uncommitted task/event.
+                taskScanAborted = true;
+                summary.pausedForBacklog = true;
+                console.warn(
+                  `[TBHGN TaskNotifier] Retry queue reached capacity while handling ${event.eventId}. Pausing scan and holding checkpoint without evicting valid retries.`
+                );
+                break;
+              }
             }
           }
 
@@ -441,7 +515,7 @@ export class TaskNotificationProcessor {
             break;
           }
 
-          // Advance watermark only after the task's logs have been completely processed.
+          // Advance watermark only after all logs of this task have been completely handled.
           if (Number.isFinite(taskMaxLogMs) && taskMaxLogMs > taskWatermarkMs) {
             taskWatermarkMs = taskMaxLogMs;
           }
@@ -460,17 +534,21 @@ export class TaskNotificationProcessor {
         taskCursor = nextCursor;
       }
 
-      // Step 3: Optional comment notifications (only when task scan completed cleanly)
+      // Step 3: Optional/Auto comment notifications (only when comment mode is not OFF and task scan completed cleanly)
       let commentWatermarkMs = checkpointMs;
       let commentScanAborted = false;
       let commentCapHit = false;
+      const shouldScanComments = settings.eventModes.comment !== 'off';
 
-      if (settings.notifyComment && !taskScanAborted && !taskCapHit) {
+      if (shouldScanComments && !taskScanAborted && !taskCapHit) {
         let commentCursor: FirestorePaginationCursor | null = null;
         const seenCommentLogIds = new Set<string>();
 
         for (let pageIndex = 0; pageIndex < MAX_PAGES_PER_TICK; pageIndex += 1) {
-          let commentItems: Array<{ taskId: string; log: Awaited<ReturnType<TaskNotificationFirestoreReader['listTaskActivityLogs']>>[number] }>;
+          let commentItems: Array<{
+            taskId: string;
+            log: Awaited<ReturnType<TaskNotificationFirestoreReader['listTaskActivityLogs']>>[number];
+          }>;
           let hasMore = false;
           let nextCursor: FirestorePaginationCursor | null = null;
 
@@ -487,7 +565,7 @@ export class TaskNotificationProcessor {
             } else {
               commentItems = await this.reader.listRecentCommentActivityLogs(
                 checkpointIso,
-                30
+                50
               );
             }
           } catch (err) {
@@ -528,9 +606,21 @@ export class TaskNotificationProcessor {
                 memberNamesByUid: memberNames,
                 settings,
               });
-              if (event && !this.stateStore.hasProcessedEvent(event.eventId)) {
+              if (
+                event &&
+                !this.stateStore.hasProcessedEvent(event.eventId) &&
+                !this.stateStore.hasPendingRetry(event.eventId)
+              ) {
                 summary.dispatched += 1;
-                await this.deliverWithRetryTracking(event, 0, summary);
+                const deliveryRes = await this.deliverWithRetryTracking(event, 0, summary);
+                if (deliveryRes.queueFull) {
+                  commentScanAborted = true;
+                  summary.pausedForBacklog = true;
+                  console.warn(
+                    `[TBHGN TaskNotifier] Retry queue reached capacity while handling comment ${event.eventId}. Pausing comment scan and holding checkpoint.`
+                  );
+                  break;
+                }
               }
             }
 
@@ -553,12 +643,11 @@ export class TaskNotificationProcessor {
         }
       }
 
-      // Compute safe checkpoint advance without skipping failed or unpaginated items.
+      // Compute safe checkpoint advance without skipping failed, backlog-paused, or unpaginated items.
       let nextCheckpointMs = checkpointMs;
       if (taskScanAborted || taskCapHit) {
         nextCheckpointMs = taskWatermarkMs;
-      } else if (settings.notifyComment && (commentScanAborted || commentCapHit)) {
-        // Keep checkpoint at or before the comment watermark so remaining comments are not skipped.
+      } else if (shouldScanComments && (commentScanAborted || commentCapHit)) {
         nextCheckpointMs = Math.min(taskWatermarkMs, commentWatermarkMs);
       } else {
         nextCheckpointMs = Math.max(taskWatermarkMs, commentWatermarkMs);
@@ -578,20 +667,20 @@ export class TaskNotificationProcessor {
     event: TaskNotificationEventPayload,
     priorAttempts: number,
     summary: TickSummary
-  ): Promise<void> {
+  ): Promise<{ queueFull: boolean }> {
     const outcome = await this.sendToWorker(event);
 
     if (outcome.kind === 'delivered') {
       this.stateStore.markEventProcessed(event.eventId);
       summary.delivered += 1;
-      return;
+      return { queueFull: false };
     }
 
     if (outcome.kind === 'delivery_unknown') {
       // NEVER blindly resend ambiguous Telegram outcomes.
       this.stateStore.markEventProcessed(event.eventId);
       summary.unknown += 1;
-      return;
+      return { queueFull: false };
     }
 
     const consumeAttempt = outcome.consumeAttempt !== false;
@@ -621,19 +710,19 @@ export class TaskNotificationProcessor {
         },
         this.now()
       );
-      if (queueResult.evictedEventId) {
-        summary.overflowDropped += 1;
-        console.warn(
-          `[TBHGN TaskNotifier] Retry queue full; evicted oldest event ${queueResult.evictedEventId} to preserve bounded memory.`
-        );
+      summary.prunedExpiredRetries += queueResult.prunedExpiredCount;
+      if (queueResult.queueFull) {
+        // Do NOT mark processed and do NOT evict valid retries — caller must pause & hold checkpoint.
+        return { queueFull: true };
       }
       summary.retried += 1;
-      return;
+      return { queueFull: false };
     }
 
     // Permanent failure or max retry attempts exhausted
     this.stateStore.markEventProcessed(event.eventId);
     summary.failed += 1;
+    return { queueFull: false };
   }
 
   private async sendToWorker(

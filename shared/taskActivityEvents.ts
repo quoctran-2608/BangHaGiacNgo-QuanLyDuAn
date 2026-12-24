@@ -29,6 +29,44 @@ export type TaskNotificationEventKind =
 
 export type TaskNotificationMode = 'off' | 'optional' | 'auto';
 
+export interface TaskNotificationEventModes {
+  create: TaskNotificationMode;
+  statusChange: TaskNotificationMode;
+  complete: TaskNotificationMode;
+  reopen: TaskNotificationMode;
+  assignee: TaskNotificationMode;
+  dueDate: TaskNotificationMode;
+  comment: TaskNotificationMode;
+  archiveRestore: TaskNotificationMode;
+  minorUpdate: TaskNotificationMode;
+}
+
+export type TaskNotificationEventKey = keyof TaskNotificationEventModes;
+
+export const TASK_NOTIFICATION_EVENT_MODE_KEYS: readonly TaskNotificationEventKey[] = [
+  'create',
+  'statusChange',
+  'complete',
+  'reopen',
+  'assignee',
+  'dueDate',
+  'comment',
+  'archiveRestore',
+  'minorUpdate',
+] as const;
+
+export const DEFAULT_TASK_NOTIFICATION_EVENT_MODES: Readonly<TaskNotificationEventModes> = {
+  create: 'optional',
+  statusChange: 'optional',
+  complete: 'optional',
+  reopen: 'optional',
+  assignee: 'optional',
+  dueDate: 'optional',
+  comment: 'off',
+  archiveRestore: 'off',
+  minorUpdate: 'off',
+};
+
 export interface TaskNotificationChanges {
   statusFrom?: string | null;
   statusTo?: string | null;
@@ -53,45 +91,48 @@ export interface TaskNotificationEventPayload {
 }
 
 export interface TaskNotificationSettings {
-  mode: TaskNotificationMode;
-  /** Derived backward-compatible flag: true whenever mode !== 'off'. */
+  /** Master kill-switch (default false). */
   enabled: boolean;
   activatedAt: string | null;
-  notifyCreate: boolean;
-  notifyStatusAndComplete: boolean;
-  notifyAssignee: boolean;
-  notifyDueDate: boolean;
-  notifyComment: boolean;
-  notifyArchiveRestore: boolean;
+  eventModes: TaskNotificationEventModes;
   updatedAt: string | null;
   updatedBy: string | null;
 }
 
 export const DEFAULT_TASK_NOTIFICATION_SETTINGS: Readonly<TaskNotificationSettings> = {
-  mode: 'off',
   enabled: false,
   activatedAt: null,
-  notifyCreate: true,
-  notifyStatusAndComplete: true,
-  notifyAssignee: true,
-  notifyDueDate: true,
-  notifyComment: false,
-  notifyArchiveRestore: false,
+  eventModes: { ...DEFAULT_TASK_NOTIFICATION_EVENT_MODES },
   updatedAt: null,
   updatedBy: null,
 };
 
-export function resolveEffectiveNotificationMode(
-  settings: Partial<Pick<TaskNotificationSettings, 'mode' | 'enabled'>>
-): TaskNotificationMode {
-  if (
-    settings.mode === 'off' ||
-    settings.mode === 'optional' ||
-    settings.mode === 'auto'
-  ) {
-    return settings.mode;
-  }
-  return settings.enabled === true ? 'auto' : 'off';
+export function isValidTaskNotificationMode(
+  value: unknown
+): value is TaskNotificationMode {
+  return value === 'off' || value === 'optional' || value === 'auto';
+}
+
+export function shouldSendForMode(
+  mode: TaskNotificationMode,
+  userOptedIn: boolean
+): boolean {
+  if (mode === 'off') return false;
+  if (mode === 'auto') return true;
+  return userOptedIn;
+}
+
+export function hasAnyOptionalEditEvent(
+  eventModes: TaskNotificationEventModes
+): boolean {
+  return (
+    eventModes.statusChange === 'optional' ||
+    eventModes.complete === 'optional' ||
+    eventModes.reopen === 'optional' ||
+    eventModes.assignee === 'optional' ||
+    eventModes.dueDate === 'optional' ||
+    eventModes.minorUpdate === 'optional'
+  );
 }
 
 /**
@@ -568,14 +609,14 @@ export function buildTaskNotificationFromActivityLog(
 ): TaskNotificationEventPayload | null {
   const { task, log, memberNamesByUid, settings } = input;
 
-  const effectiveMode = resolveEffectiveNotificationMode(settings);
-  if (effectiveMode === 'off') return null;
+  if (!settings.enabled) return null;
   if (isExcludedTechnicalActivity(task, log.id)) return null;
 
+  const eventModes: TaskNotificationEventModes = {
+    ...DEFAULT_TASK_NOTIFICATION_EVENT_MODES,
+    ...(settings.eventModes ?? {}),
+  };
   const userOptedIn = isUserOptedInTelegramLogId(log.id);
-  if (effectiveMode === 'optional' && !userOptedIn) {
-    return null;
-  }
 
   const occurredAtMs = log.createdAt ? Date.parse(log.createdAt) : NaN;
   if (!Number.isFinite(occurredAtMs)) return null;
@@ -601,7 +642,7 @@ export function buildTaskNotificationFromActivityLog(
 
   // 1. New task created
   if (log.action === 'create') {
-    if (!settings.notifyCreate) return null;
+    if (!shouldSendForMode(eventModes.create, userOptedIn)) return null;
     const assigneesText = resolveCleanAssigneesText(task, memberNamesByUid);
     return {
       eventId,
@@ -619,9 +660,9 @@ export function buildTaskNotificationFromActivityLog(
     };
   }
 
-  // 2. Comment added (optional, disabled by default — never includes raw comment content)
+  // 2. Comment added (OFF by default — never includes raw comment content)
   if (log.action === 'comment') {
-    if (!settings.notifyComment) return null;
+    if (!shouldSendForMode(eventModes.comment, userOptedIn)) return null;
     return {
       eventId,
       eventKind: 'commented',
@@ -634,9 +675,9 @@ export function buildTaskNotificationFromActivityLog(
     };
   }
 
-  // 3. Archive / Restore (optional, disabled by default)
+  // 3. Archive / Restore (OFF by default)
   if (log.action === 'archive' || log.action === 'restore') {
-    if (!settings.notifyArchiveRestore) return null;
+    if (!shouldSendForMode(eventModes.archiveRestore, userOptedIn)) return null;
     return {
       eventId,
       eventKind: log.action === 'archive' ? 'archived' : 'restored',
@@ -649,7 +690,7 @@ export function buildTaskNotificationFromActivityLog(
     };
   }
 
-  // 4. Task updates (status, completion, reopen, assignee, due date) — consolidated into ONE message
+  // 4. Task updates (status, completion, reopen, assignee, due date, minor edit) — consolidated into ONE message
   const parsed = parseSummarySegments(log.summary ?? '');
 
   // Fallback for legacy 'approve' logs without explicit parenthetical diff
@@ -666,7 +707,18 @@ export function buildTaskNotificationFromActivityLog(
     parsed.reopened ||
     Boolean(parsed.statusFrom && parsed.statusTo && parsed.statusFrom !== parsed.statusTo);
 
-  if (hasStatusSignal && settings.notifyStatusAndComplete) {
+  const hasDueDateSignal =
+    parsed.dueDateFrom !== null &&
+    parsed.dueDateTo !== null &&
+    parsed.dueDateFrom !== parsed.dueDateTo;
+
+  const statusMode: TaskNotificationMode = parsed.completed
+    ? eventModes.complete
+    : parsed.reopened
+      ? eventModes.reopen
+      : eventModes.statusChange;
+
+  if (hasStatusSignal && shouldSendForMode(statusMode, userOptedIn)) {
     changes.statusFrom = parsed.statusFrom;
     changes.statusTo = parsed.statusTo;
     if (parsed.completed) changes.completed = true;
@@ -674,7 +726,7 @@ export function buildTaskNotificationFromActivityLog(
     hasNotifiableChange = true;
   }
 
-  if (parsed.assigneesChanged && settings.notifyAssignee) {
+  if (parsed.assigneesChanged && shouldSendForMode(eventModes.assignee, userOptedIn)) {
     changes.assigneesChanged = true;
     changes.assigneesText =
       resolveCleanAssigneesText(task, memberNamesByUid) ??
@@ -683,21 +735,22 @@ export function buildTaskNotificationFromActivityLog(
     hasNotifiableChange = true;
   }
 
-  if (
-    parsed.dueDateFrom !== null &&
-    parsed.dueDateTo !== null &&
-    parsed.dueDateFrom !== parsed.dueDateTo &&
-    settings.notifyDueDate
-  ) {
+  if (hasDueDateSignal && shouldSendForMode(eventModes.dueDate, userOptedIn)) {
     changes.dueDateFrom = parsed.dueDateFrom;
     changes.dueDateTo = parsed.dueDateTo;
     hasNotifiableChange = true;
   }
 
-  // In OPTIONAL mode, if the user explicitly checked "Gửi thông báo Telegram" on a real update
-  // (e.g., updating nextStep/title/notes/links without changing status/dueDate/assignee),
-  // include a clean sanitized summary note so their explicit send intent is honored.
-  if (!hasNotifiableChange && effectiveMode === 'optional' && userOptedIn) {
+  // Minor updates (notes / nextStep / links / title only — no major status/assignee/dueDate change):
+  // Default is OFF; only included when Admin explicitly sets minorUpdate to OPTIONAL (with opt-in) or AUTO.
+  const isPureMinorUpdate =
+    !hasStatusSignal && !parsed.assigneesChanged && !hasDueDateSignal;
+
+  if (
+    !hasNotifiableChange &&
+    isPureMinorUpdate &&
+    shouldSendForMode(eventModes.minorUpdate, userOptedIn)
+  ) {
     const cleanNote = stripEmailsFromText(sanitizeDisplayLabel(log.summary, 180));
     if (cleanNote) {
       changes.summaryNote = cleanNote;

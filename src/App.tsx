@@ -92,7 +92,11 @@ import { ImportPreviewView } from './components/ImportPreviewView';
 import { AdminSettingsView } from './components/AdminSettingsView';
 import { TaskDetailDrawer } from './components/TaskDetailDrawer';
 import { NewTaskModal } from './components/NewTaskModal';
-import type { TaskNotificationMode } from '../shared/taskActivityEvents';
+import {
+  DEFAULT_TASK_NOTIFICATION_EVENT_MODES,
+  hasAnyOptionalEditEvent,
+  type TaskNotificationEventModes,
+} from '../shared/taskActivityEvents';
 
 interface ToastMessage {
   id: number;
@@ -194,8 +198,13 @@ export default function App() {
   const [authSettings, setAuthSettings] = useState<AuthSettings>({
     allowOpenGoogleLogin: false,
   });
-  const [telegramNotifyMode, setTelegramNotifyMode] =
-    useState<TaskNotificationMode>('off');
+  const [telegramNotifyConfig, setTelegramNotifyConfig] = useState<{
+    enabled: boolean;
+    eventModes: TaskNotificationEventModes;
+  }>({
+    enabled: false,
+    eventModes: { ...DEFAULT_TASK_NOTIFICATION_EVENT_MODES },
+  });
 
   const [route, setRoute] = useState<AppRoute>(() =>
     resolveInitialRouteFromSearch(
@@ -288,7 +297,10 @@ export default function App() {
         setMembers([]);
         setInvites([]);
         setAuthSettings({ allowOpenGoogleLogin: false });
-        setTelegramNotifyMode('off');
+        setTelegramNotifyConfig({
+          enabled: false,
+          eventModes: { ...DEFAULT_TASK_NOTIFICATION_EVENT_MODES },
+        });
         setSelectedTaskId(null);
         setAuthLoading(false);
         return;
@@ -390,10 +402,13 @@ export default function App() {
     };
   }, [currentUser?.uid, currentUser?.role, currentUser?.isActive, showToast]);
 
-  // Fetch non-sensitive Telegram notification mode (OFF / OPTIONAL / AUTO) for UI opt-in checkboxes
+  // Fetch non-sensitive Telegram notification config (master enabled + per-event modes) for UI opt-in checkboxes
   useEffect(() => {
     if (!currentUser || !currentUser.isActive) {
-      setTelegramNotifyMode('off');
+      setTelegramNotifyConfig({
+        enabled: false,
+        eventModes: { ...DEFAULT_TASK_NOTIFICATION_EVENT_MODES },
+      });
       return;
     }
     let cancelled = false;
@@ -407,20 +422,25 @@ export default function App() {
         });
         if (!resp.ok) return;
         const data = (await resp.json().catch(() => ({}))) as {
-          mode?: TaskNotificationMode;
+          enabled?: boolean;
+          eventModes?: Partial<TaskNotificationEventModes>;
         };
-        if (
-          !cancelled &&
-          (data.mode === 'off' ||
-            data.mode === 'optional' ||
-            data.mode === 'auto')
-        ) {
-          setTelegramNotifyMode(data.mode);
+        if (!cancelled) {
+          setTelegramNotifyConfig({
+            enabled: data.enabled === true,
+            eventModes: {
+              ...DEFAULT_TASK_NOTIFICATION_EVENT_MODES,
+              ...(data.eventModes ?? {}),
+            },
+          });
         }
       } catch {
-        // Fail closed to 'off' without disrupting normal task workflow
+        // Fail closed to disabled without disrupting normal task workflow
         if (!cancelled) {
-          setTelegramNotifyMode('off');
+          setTelegramNotifyConfig({
+            enabled: false,
+            eventModes: { ...DEFAULT_TASK_NOTIFICATION_EVENT_MODES },
+          });
         }
       }
     };
@@ -1571,7 +1591,7 @@ export default function App() {
               onNavigateToCategories={() => setRoute('categories')}
               onNavigateToMembers={() => setRoute('members')}
               onNotify={showToast}
-              onNotificationModeChanged={setTelegramNotifyMode}
+              onNotificationConfigChanged={setTelegramNotifyConfig}
               importPanel={importPanel}
             />
           )}
@@ -1695,7 +1715,14 @@ export default function App() {
         currentUser={currentUser}
         members={members}
         directoryUnavailable={directoryState.status === 'error'}
-        telegramNotifyMode={telegramNotifyMode}
+        showSaveTelegramOptIn={
+          telegramNotifyConfig.enabled &&
+          hasAnyOptionalEditEvent(telegramNotifyConfig.eventModes)
+        }
+        showCommentTelegramOptIn={
+          telegramNotifyConfig.enabled &&
+          telegramNotifyConfig.eventModes.comment === 'optional'
+        }
         onClose={() => setSelectedTaskId(null)}
         onSelectTask={(id) => setSelectedTaskId(id)}
         onSaveTask={handleSaveTask}
@@ -1713,7 +1740,10 @@ export default function App() {
         members={members}
         categories={categories}
         currentUser={currentUser}
-        telegramNotifyMode={telegramNotifyMode}
+        showTelegramOptIn={
+          telegramNotifyConfig.enabled &&
+          telegramNotifyConfig.eventModes.create === 'optional'
+        }
         onClose={() => setNewTaskParentId(undefined)}
         onCreateTask={handleCreateTask}
       />

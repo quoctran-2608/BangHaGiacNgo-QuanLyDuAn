@@ -192,32 +192,12 @@ async function createServer() {
     verifyFirebaseIdToken,
   });
 
-  // Simple Internal Telegram Task Notifications (Phase 3B — disabled by default via TASK_NOTIFIER_ENABLED=false)
+  // Simple Internal Telegram Task Notifications (Phase 3B — disabled by default via TASK_NOTIFIER_ENABLED=false;
+  // strictly independent from MCP Firestore Bridge settings).
   const taskNotifierEnv = parseTaskNotifierEnvConfig();
-  const taskNotifierBridgeModeRaw = taskNotifierEnv.serverEnvEnabled
-    ? (
-        process.env.TASK_NOTIFIER_FIRESTORE_BRIDGE_MODE ??
-        process.env.MCP_FIRESTORE_BRIDGE_MODE ??
-        'disabled'
-      )
-        .trim()
-        .toLowerCase()
-    : 'disabled';
-  const taskNotifierBridgeMode =
-    taskNotifierBridgeModeRaw === 'service_account_file' ||
-    taskNotifierBridgeModeRaw === 'metadata'
-      ? taskNotifierBridgeModeRaw
-      : 'disabled';
-  const taskNotifierCredentialsFile =
-    taskNotifierBridgeMode === 'service_account_file'
-      ? (process.env.TASK_NOTIFIER_FIRESTORE_CREDENTIALS_FILE ?? '').trim() ||
-        (process.env.MCP_FIRESTORE_CREDENTIALS_FILE ?? '').trim() ||
-        undefined
-      : undefined;
-
   const taskNotifierBridge = createFirestoreReadBridge({
-    mode: taskNotifierBridgeMode,
-    credentialsFile: taskNotifierCredentialsFile,
+    mode: taskNotifierEnv.bridgeMode,
+    credentialsFile: taskNotifierEnv.credentialsFile,
   });
   const taskNotifierStore = new TaskNotifierStateStore();
   const taskNotifierReader = createTaskNotificationFirestoreReader({
