@@ -616,7 +616,7 @@ test('Cloudflare workerd native runtime: /internal/task-notify (disabled, HMAC, 
     );
     assert.equal(badSigRes.status, 401);
 
-    // 2b. Valid HMAC -> 200 sent with deep link /?view=tasks&task=task_workerd_01
+    // 2b. Valid HMAC -> 200 sent with deep link /?task=task_workerd_01
     const sentRes = await mfEnabled.dispatchFetch(
       'https://tbhgn-notifier.local/internal/task-notify',
       {
@@ -632,7 +632,7 @@ test('Cloudflare workerd native runtime: /internal/task-notify (disabled, HMAC, 
     assert.equal(capturedOutbound.length, 1);
     assert.equal(
       capturedOutbound[0].body.reply_markup.inline_keyboard[0][0].url,
-      'https://duan.banghadengiacngo.io.vn/?view=tasks&task=task_workerd_01'
+      'https://duan.banghadengiacngo.io.vn/?task=task_workerd_01'
     );
 
     // 2c. Replay exact same nonce -> 409 NONCE_REPLAYED
@@ -741,7 +741,7 @@ test('Cloudflare workerd native runtime: /internal/task-notify (disabled, HMAC, 
     assert.equal(unkJson.deliveryStatus, 'delivery_unknown');
     assert.equal(capturedOutbound.length, 3);
 
-    // Re-dispatch unknown event -> 200 skipped (delivery_unknown), zero extra Telegram call
+    // Re-dispatch unknown event -> 502 delivery_unknown (delivery_unknown_manual_check), zero extra Telegram call
     const unkAgainRes = await mfEnabled.dispatchFetch(
       'https://tbhgn-notifier.local/internal/task-notify',
       {
@@ -750,10 +750,11 @@ test('Cloudflare workerd native runtime: /internal/task-notify (disabled, HMAC, 
         body: bodyUnknown,
       }
     );
-    assert.equal(unkAgainRes.status, 200);
+    assert.equal(unkAgainRes.status, 502);
     const unkAgainJson = await unkAgainRes.json();
-    assert.equal(unkAgainJson.action, 'skipped');
-    assert.equal(unkAgainJson.claimReason, 'delivery_unknown');
+    assert.equal(unkAgainJson.action, 'delivery_unknown');
+    assert.equal(unkAgainJson.deliveryStatus, 'delivery_unknown');
+    assert.equal(unkAgainJson.claimReason, 'delivery_unknown_manual_check');
     assert.equal(capturedOutbound.length, 3);
 
     // 5. Strict DO isolation: Lunar DO (`tbhgn-lunar-primary`) via /admin/status must have ZERO task records

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -110,7 +111,7 @@ async function makeSignedTaskRequest(
 ): Promise<Request> {
   const bodyText = JSON.stringify(bodyObj);
   const ts = opts.timestamp ?? String(Math.floor(Date.now() / 1000));
-  const nonce = opts.nonce ?? `nonce_${Math.random().toString(36).slice(2, 14)}`;
+  const nonce = opts.nonce ?? crypto.randomBytes(16).toString('hex');
   const canonical = buildHmacCanonicalPayload({
     timestamp: ts,
     nonce,
