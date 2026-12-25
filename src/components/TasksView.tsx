@@ -12,6 +12,7 @@ import {
   Clock3,
   ExternalLink,
   FileCheck2,
+  History,
   Library,
   Link2Off,
   PanelRightOpen,
@@ -33,11 +34,18 @@ import {
   getOfficialMemberDisplayName,
   getTaskDataReviewSummary,
   isB1TestTask,
-  isTaskOverdue,
   resolveParentExpandedState,
   resolveTaskAssignees,
-  summarizeChildAttention,
 } from '../utils/taskHelpers';
+import {
+  buildFilteredTaskTree,
+  computeTaskQuickFilterCounts,
+  evaluateTaskSignals,
+  matchesTaskQuickFilter,
+  summarizeChildGroupSignals,
+  type TaskQuickFilterKey,
+  type TaskSignals,
+} from '../utils/taskSignals';
 import { isReplacedTemporaryAccountEmail } from '../utils/memberMapping';
 import { ReviewBadge } from './ReviewBadge';
 import { StatusBadge } from './StatusBadge';
@@ -52,14 +60,87 @@ interface TasksViewProps {
   initialCategoryFilter?: string;
   initialReviewOnly?: boolean;
   initialOverdueOnly?: boolean;
+  initialQuickFilter?: TaskQuickFilterKey;
   initialFocusParentId?: string;
+  /** Optional deterministic clock reference (primarily for tests) */
+  referenceDate?: Date;
   onSelectTask: (taskId: string) => void;
   onOpenNewTask: (defaultParentId?: string | null) => void;
   onNavigateToDocuments?: () => void;
 }
 
 const DESKTOP_GRID_COLS =
-  'lg:grid lg:grid-cols-[minmax(0,2.35fr)_136px_minmax(0,0.95fr)_minmax(0,1.1fr)_88px] xl:grid-cols-[minmax(0,1fr)_144px_172px_214px_96px] lg:items-center lg:gap-3 xl:gap-4';
+  'lg:grid lg:grid-cols-[minmax(0,2.25fr)_136px_minmax(0,0.92fr)_minmax(0,1.08fr)_112px] xl:grid-cols-[minmax(0,1fr)_144px_168px_206px_120px] lg:items-center lg:gap-3 xl:gap-4';
+
+const QUICK_FILTER_ITEMS: Array<{
+  key: TaskQuickFilterKey;
+  label: string;
+  mobileLabel?: string;
+  description: string;
+}> = [
+  {
+    key: 'all',
+    label: 'Tất cả công việc',
+    mobileLabel: 'Tất cả',
+    description: 'Hiển thị toàn bộ công việc đang theo dõi',
+  },
+  {
+    key: 'overdue',
+    label: 'Quá hạn',
+    description: 'Công việc chưa hoàn thành đã quá hạn xử lý (giờ Việt Nam)',
+  },
+  {
+    key: 'due_soon',
+    label: 'Sắp đến hạn',
+    description: 'Công việc đến hạn hôm nay hoặc trong 3 ngày tới',
+  },
+  {
+    key: 'new',
+    label: 'Mới',
+    description: 'Công việc mới tạo trong 48 giờ gần đây',
+  },
+  {
+    key: 'updated',
+    label: 'Vừa cập nhật',
+    description: 'Công việc có cập nhật mới trong 48 giờ gần đây',
+  },
+  {
+    key: 'attention',
+    label: 'Cần chú ý',
+    description: 'Quá hạn, sắp đến hạn, thiếu bước tiếp theo, chờ duyệt hoặc cần rà soát',
+  },
+];
+
+const QUICK_FILTER_CHIP_META: Record<
+  Exclude<TaskQuickFilterKey, 'all'>,
+  { label: string; toneClass: string }
+> = {
+  overdue: {
+    label: 'Quá hạn',
+    toneClass:
+      'bg-chu-sa-soft border-chu-sa-border text-chu-sa hover:bg-chu-sa/15',
+  },
+  due_soon: {
+    label: 'Sắp đến hạn',
+    toneClass:
+      'bg-minh-kim-soft border-minh-kim-border text-minh-kim-ink hover:bg-minh-kim/15',
+  },
+  new: {
+    label: 'Mới',
+    toneClass:
+      'bg-[#EDF4FB] border-[#C6DCF2] text-[#1D5B9B] hover:bg-[#DFECFA]',
+  },
+  updated: {
+    label: 'Vừa cập nhật',
+    toneClass:
+      'bg-[#EDF4FB] border-[#C6DCF2] text-[#1D5B9B] hover:bg-[#DFECFA]',
+  },
+  attention: {
+    label: 'Cần chú ý',
+    toneClass:
+      'bg-minh-kim-soft border-minh-kim-border text-minh-kim-ink hover:bg-minh-kim/15',
+  },
+};
 
 export const TasksView: React.FC<TasksViewProps> = ({
   tasks,
@@ -71,7 +152,9 @@ export const TasksView: React.FC<TasksViewProps> = ({
   initialCategoryFilter = 'all',
   initialReviewOnly = false,
   initialOverdueOnly = false,
+  initialQuickFilter,
   initialFocusParentId,
+  referenceDate,
   onSelectTask,
   onOpenNewTask,
   onNavigateToDocuments,
@@ -88,8 +171,14 @@ export const TasksView: React.FC<TasksViewProps> = ({
   );
   const [assigneeFilter, setAssigneeFilter] = useState<string>('all');
   const [reviewOnly, setReviewOnly] = useState<boolean>(initialReviewOnly);
-  const [overdueOnly, setOverdueOnly] = useState<boolean>(initialOverdueOnly);
+  const [quickFilter, setQuickFilter] = useState<TaskQuickFilterKey>(
+    initialQuickFilter ?? (initialOverdueOnly ? 'overdue' : 'all')
+  );
   const [showArchived, setShowArchived] = useState<boolean>(false);
+  const [clockNow, setClockNow] = useState<Date>(
+    () => referenceDate ?? new Date()
+  );
+  const effectiveNow = referenceDate ?? clockNow;
   const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>(
     () =>
       initialFocusParentId
@@ -131,6 +220,38 @@ export const TasksView: React.FC<TasksViewProps> = ({
       (t) => !isB1TestTask(t) && (showArchived ? true : !t.archivedAt)
     );
   }, [tasks, showArchived]);
+
+  // Client-only time refresh (visibility, focus, 1-minute tick for VN day rollover & 48h window)
+  useEffect(() => {
+    if (referenceDate) return;
+    const refreshClock = () => setClockNow(new Date());
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshClock();
+      }
+    };
+    const intervalId = window.setInterval(refreshClock, 60_000);
+    window.addEventListener('focus', refreshClock);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', refreshClock);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [referenceDate]);
+
+  const signalsById = useMemo(() => {
+    const map = new Map<string, TaskSignals>();
+    for (const task of visiblePool) {
+      map.set(task.id, evaluateTaskSignals(task, effectiveNow));
+    }
+    return map;
+  }, [visiblePool, effectiveNow]);
+
+  const quickFilterCounts = useMemo(
+    () => computeTaskQuickFilterCounts(visiblePool, effectiveNow, signalsById),
+    [visiblePool, effectiveNow, signalsById]
+  );
 
   const assigneeOptions = useMemo(() => {
     const referencedUids = new Set<string>();
@@ -199,9 +320,9 @@ export const TasksView: React.FC<TasksViewProps> = ({
     categoryFilter !== 'all' ||
     assigneeFilter !== 'all' ||
     reviewOnly ||
-    overdueOnly;
+    quickFilter !== 'all';
 
-  const filterSignature = `${searchQuery.trim().toLowerCase()}|${statusFilter}|${categoryFilter}|${assigneeFilter}|${reviewOnly ? '1' : '0'}|${overdueOnly ? '1' : '0'}`;
+  const filterSignature = `${searchQuery.trim().toLowerCase()}|${statusFilter}|${categoryFilter}|${assigneeFilter}|${reviewOnly ? '1' : '0'}|${quickFilter}`;
 
   useEffect(() => {
     setFilterExpansionOverrides({});
@@ -236,7 +357,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
     statusFilter !== 'all' ||
     assigneeFilter !== 'all' ||
     reviewOnly ||
-    overdueOnly;
+    quickFilter !== 'all';
 
   const matchesFilter = (task: TaskItem): boolean => {
     const resolved = resolveTaskAssignees(task, members);
@@ -296,7 +417,15 @@ export const TasksView: React.FC<TasksViewProps> = ({
       return false;
     }
 
-    if (overdueOnly && !isTaskOverdue(task)) {
+    if (
+      quickFilter !== 'all' &&
+      !matchesTaskQuickFilter(
+        task,
+        quickFilter,
+        effectiveNow,
+        signalsById.get(task.id)
+      )
+    ) {
       return false;
     }
 
@@ -322,37 +451,14 @@ export const TasksView: React.FC<TasksViewProps> = ({
     return map;
   }, [visiblePool]);
 
-  const filteredTree = useMemo(() => {
-    return parentTasks
-      .map((parent) => {
-        const children = childrenByParent[parent.id] || [];
-        const parentMatches = matchesFilter(parent);
-        const matchingChildren = children.filter(matchesFilter);
-
-        if (!hasActiveFilter) {
-          return { parent, children, autoExpand: false };
-        }
-        if (matchingChildren.length > 0) {
-          return {
-            parent,
-            children: matchingChildren,
-            autoExpand: true,
-          };
-        }
-        if (parentMatches) {
-          return {
-            parent,
-            children: hasChildRestrictingFilter ? [] : children,
-            autoExpand: false,
-          };
-        }
-        return null;
-      })
-      .filter(Boolean) as Array<{
-      parent: TaskItem;
-      children: TaskItem[];
-      autoExpand: boolean;
-    }>;
+  const filteredTreeResult = useMemo(() => {
+    return buildFilteredTaskTree({
+      parentTasks,
+      childrenByParent,
+      hasActiveFilter,
+      hasChildRestrictingFilter,
+      matchesTask: matchesFilter,
+    });
   }, [
     parentTasks,
     childrenByParent,
@@ -363,11 +469,15 @@ export const TasksView: React.FC<TasksViewProps> = ({
     categoryFilter,
     assigneeFilter,
     reviewOnly,
-    overdueOnly,
+    quickFilter,
+    effectiveNow,
+    signalsById,
     visiblePool,
     categories,
     members,
   ]);
+
+  const filteredTree = filteredTreeResult.groups;
 
   const parentsWithVisibleChildren = useMemo(
     () => filteredTree.filter((item) => item.children.length > 0),
@@ -394,10 +504,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
       getIsExpanded(item.parent.id, item.children.length > 0, item.autoExpand)
     );
 
-  const visibleChildCount = useMemo(
-    () => filteredTree.reduce((sum, item) => sum + item.children.length, 0),
-    [filteredTree]
-  );
+  const visibleChildCount = filteredTreeResult.visibleChildCount;
   const expandedChildCount = useMemo(
     () =>
       filteredTree.reduce(
@@ -414,7 +521,8 @@ export const TasksView: React.FC<TasksViewProps> = ({
       ),
     [filteredTree, hasActiveFilter, expandedParents, filterExpansionOverrides]
   );
-  const visibleTotalCount = filteredTree.length + visibleChildCount;
+  // Strictly counts genuinely matching tasks — NEVER counts context-only parent headers
+  const visibleTotalCount = filteredTreeResult.matchedTaskCount;
 
   const toggleParent = (parentId: string, currentExpanded: boolean) => {
     const nextState = !currentExpanded;
@@ -456,7 +564,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
     setCategoryFilter('all');
     setAssigneeFilter('all');
     setReviewOnly(false);
-    setOverdueOnly(false);
+    setQuickFilter('all');
   };
 
   useEffect(() => {
@@ -656,13 +764,13 @@ export const TasksView: React.FC<TasksViewProps> = ({
       });
     }
 
-    if (overdueOnly) {
+    if (quickFilter !== 'all') {
+      const meta = QUICK_FILTER_CHIP_META[quickFilter];
       chips.push({
-        key: 'overdue',
-        label: 'Quá hạn',
-        toneClass:
-          'bg-chu-sa-soft border-chu-sa-border text-chu-sa hover:bg-chu-sa/15',
-        onRemove: () => setOverdueOnly(false),
+        key: `quick_${quickFilter}`,
+        label: meta.label,
+        toneClass: meta.toneClass,
+        onRemove: () => setQuickFilter('all'),
       });
     }
 
@@ -671,7 +779,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
     statusFilter,
     categoryFilter,
     assigneeFilter,
-    overdueOnly,
+    quickFilter,
     categories,
     assigneeOptions,
     members,
@@ -765,7 +873,11 @@ export const TasksView: React.FC<TasksViewProps> = ({
     );
   };
 
-  const renderDueDateCell = (task: TaskItem, alignRight: boolean) => {
+  const renderDueDateCell = (
+    task: TaskItem,
+    alignRight: boolean,
+    signals: TaskSignals
+  ) => {
     if (!task.dueDate) {
       return (
         <span
@@ -777,19 +889,115 @@ export const TasksView: React.FC<TasksViewProps> = ({
         </span>
       );
     }
-    const overdue = isTaskOverdue(task);
+    const { deadline } = signals;
+    const isOverdue = deadline.kind === 'overdue';
+    const isDueSoon = deadline.kind === 'due_soon';
+
+    if (alignRight) {
+      return (
+        <div
+          className="text-right leading-tight"
+          title={deadline.label ?? undefined}
+        >
+          <span
+            className={`block text-[12.5px] font-mono-tabular whitespace-nowrap ${
+              isOverdue
+                ? 'text-chu-sa font-semibold'
+                : isDueSoon
+                ? 'text-[#8F6012] font-semibold'
+                : 'text-[#33465E] font-medium'
+            }`}
+          >
+            {formatShortDate(task.dueDate)}
+          </span>
+          {deadline.label && (
+            <span
+              className={`block mt-0.5 text-[11px] font-semibold whitespace-nowrap ${
+                isOverdue ? 'text-chu-sa' : 'text-[#9A6B16]'
+              }`}
+            >
+              {deadline.label}
+            </span>
+          )}
+        </div>
+      );
+    }
+
     return (
-      <span
-        className={`text-[12.5px] font-mono-tabular whitespace-nowrap ${
-          alignRight ? 'block text-right' : ''
-        } ${
-          overdue ? 'text-chu-sa font-semibold' : 'text-[#33465E] font-medium'
-        }`}
-        title={overdue ? 'Quá hạn xử lý' : undefined}
-      >
-        {formatShortDate(task.dueDate)}
+      <span className="inline-flex items-center gap-1.5 flex-wrap">
+        <span
+          className={`text-[12.5px] font-mono-tabular whitespace-nowrap ${
+            isOverdue
+              ? 'text-chu-sa font-semibold'
+              : isDueSoon
+              ? 'text-[#8F6012] font-semibold'
+              : 'text-[#33465E] font-medium'
+          }`}
+        >
+          {formatShortDate(task.dueDate)}
+        </span>
+        {deadline.label && (
+          <span
+            className={`text-[11px] font-semibold whitespace-nowrap ${
+              isOverdue ? 'text-chu-sa' : 'text-[#9A6B16]'
+            }`}
+          >
+            {deadline.label}
+          </span>
+        )}
       </span>
     );
+  };
+
+  const renderFreshnessSignal = (signals: TaskSignals) => {
+    if (!signals.freshnessLabel) return null;
+    if (signals.isNew) {
+      const titleText = signals.freshnessRelativeTime
+        ? `Công việc mới tạo (${signals.freshnessRelativeTime})`
+        : 'Công việc mới tạo trong 48 giờ';
+      return (
+        <span
+          title={titleText}
+          className="inline-flex items-center px-1.5 py-[1px] rounded bg-[#EDF4FB] border border-[#C6DCF2] text-[#1D5B9B] text-[11px] font-semibold leading-[1.35] whitespace-nowrap"
+        >
+          Mới
+        </span>
+      );
+    }
+    const titleText = signals.freshnessRelativeTime
+      ? `Vừa cập nhật (${signals.freshnessRelativeTime})`
+      : 'Vừa cập nhật trong 48 giờ';
+    return (
+      <span
+        title={titleText}
+        className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#1D5B9B] whitespace-nowrap"
+      >
+        <History className="w-3 h-3 shrink-0" aria-hidden="true" />
+        <span>Vừa cập nhật</span>
+      </span>
+    );
+  };
+
+  const renderNextStepDesktopCell = (task: TaskItem, signals: TaskSignals) => {
+    if (task.nextStep && task.nextStep.trim()) {
+      return (
+        <span className="line-clamp-2 break-words text-[#475569]">
+          {task.nextStep}
+        </span>
+      );
+    }
+    if (signals.isMissingNextStep) {
+      return (
+        <span
+          title="Công việc đang làm nhưng chưa có bước tiếp theo"
+          className="inline-flex items-center gap-1 text-[12px] font-medium text-[#9A6B16]"
+        >
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>Thiếu bước tiếp theo</span>
+        </span>
+      );
+    }
+    return <span className="text-[#C5CDD8] select-none">—</span>;
   };
 
   const renderSingleGroupLinkTrigger = (
@@ -1361,6 +1569,74 @@ export const TasksView: React.FC<TasksViewProps> = ({
         </div>
       </div>
 
+      {/* UI.2 Quick Filter Strip: 6 concise filters in 1 desktop row / 2 compact mobile rows */}
+      <div
+        role="region"
+        aria-label="Bộ lọc nhanh công việc"
+        className="grid grid-cols-3 lg:grid-cols-6 gap-1.5 sm:gap-2"
+      >
+        {QUICK_FILTER_ITEMS.map((item) => {
+          const count = quickFilterCounts[item.key];
+          const isActive = quickFilter === item.key;
+          const countColorClass =
+            item.key === 'all'
+              ? 'text-task-ink'
+              : count === 0
+              ? 'text-[#8A94A3]'
+              : item.key === 'overdue'
+              ? 'text-chu-sa'
+              : item.key === 'new' || item.key === 'updated'
+              ? 'text-[#1D5B9B]'
+              : 'text-[#9A6B16]';
+
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() =>
+                setQuickFilter((prev) =>
+                  item.key === 'all'
+                    ? 'all'
+                    : prev === item.key
+                    ? 'all'
+                    : item.key
+                )
+              }
+              aria-pressed={isActive}
+              aria-label={`${item.label}: ${count} công việc`}
+              title={item.description}
+              className={`group text-left rounded-xl border px-2.5 py-2 sm:px-3.5 sm:py-2.5 transition-[border-color,background-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-lam-sang min-w-0 ${
+                isActive
+                  ? 'bg-white border-task-navy ring-1 ring-task-navy shadow-[0_2px_8px_-4px_rgba(20,36,59,0.18)]'
+                  : 'bg-white border-task-border hover:border-[#BFC8D3] hover:bg-[#FAFBFD] shadow-[0_1px_2px_rgba(20,36,59,0.03)]'
+              }`}
+            >
+              <div
+                className={`font-mono-tabular text-[17px] sm:text-[19px] font-bold leading-none tabular-nums ${countColorClass}`}
+              >
+                {count}
+              </div>
+              <div
+                className={`mt-1 text-[11.5px] sm:text-[12.5px] leading-snug truncate ${
+                  isActive
+                    ? 'font-semibold text-task-ink'
+                    : 'font-medium text-task-muted group-hover:text-task-ink'
+                }`}
+              >
+                {item.mobileLabel ? (
+                  <>
+                    <span className="sm:hidden">{item.mobileLabel}</span>
+                    <span className="hidden sm:inline">{item.label}</span>
+                  </>
+                ) : (
+                  item.label
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Unified White Search & Filter Bar (Compact Mobile + Full Desktop) */}
       <div
         ref={filterBarRef}
@@ -1695,15 +1971,16 @@ export const TasksView: React.FC<TasksViewProps> = ({
                 việc
               </div>
 
-              {overdueOnly && (
+              {quickFilter !== 'all' && (
                 <button
                   type="button"
-                  onClick={() => setOverdueOnly(false)}
-                  title="Bỏ lọc việc quá hạn"
-                  className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg bg-chu-sa-soft border border-chu-sa-border text-chu-sa hover:bg-chu-sa/15 transition-colors whitespace-nowrap min-h-[40px]"
+                  onClick={() => setQuickFilter('all')}
+                  title={`Bỏ lọc nhanh: ${QUICK_FILTER_CHIP_META[quickFilter].label}`}
+                  className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap min-h-[40px] ${QUICK_FILTER_CHIP_META[quickFilter].toneClass}`}
                 >
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>Đang lọc: Quá hạn</span>
+                  <span>
+                    Đang lọc: {QUICK_FILTER_CHIP_META[quickFilter].label}
+                  </span>
                   <X className="w-3.5 h-3.5 shrink-0" />
                 </button>
               )}
@@ -1853,7 +2130,8 @@ export const TasksView: React.FC<TasksViewProps> = ({
           </div>
         ) : (
           <div className="space-y-2.5">
-            {filteredTree.map(({ parent, children, autoExpand }) => {
+            {filteredTree.map(
+              ({ parent, children, autoExpand, isContextOnlyParent }) => {
               const allChildrenInParent = childrenByParent[parent.id] || [];
               const totalChildrenInParent = allChildrenInParent.length;
               const hasChildren = children.length > 0;
@@ -1864,9 +2142,14 @@ export const TasksView: React.FC<TasksViewProps> = ({
               );
               const childrenRegionId = `task-children-${parent.id}`;
               const progress = computeParentProgress(parent.id, visiblePool);
+              const parentSignals =
+                signalsById.get(parent.id) ??
+                evaluateTaskSignals(parent, effectiveNow);
               const childAttention = hasChildren
-                ? summarizeChildAttention(
-                    hasActiveFilter ? children : allChildrenInParent
+                ? summarizeChildGroupSignals(
+                    hasActiveFilter ? children : allChildrenInParent,
+                    effectiveNow,
+                    signalsById
                   )
                 : null;
               const isFilteredChildSubset =
@@ -1884,6 +2167,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
               const parentCategoryLabel =
                 effCat.category || 'Chưa phân hạng mục';
               const parentLinksNode = renderTaskLinkActions(parent);
+              const parentFreshnessNode = renderFreshnessSignal(parentSignals);
               const isParentDone =
                 progress.total > 0 && progress.completed === progress.total;
               const hasOpenPopoverInGroup =
@@ -2177,6 +2461,35 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                   </>
                                 )}
 
+                                {parentFreshnessNode && (
+                                  <>
+                                    <span
+                                      className="text-[#CBD3DC] select-none"
+                                      aria-hidden="true"
+                                    >
+                                      ·
+                                    </span>
+                                    {parentFreshnessNode}
+                                  </>
+                                )}
+
+                                {isContextOnlyParent && (
+                                  <>
+                                    <span
+                                      className="text-[#CBD3DC] select-none"
+                                      aria-hidden="true"
+                                    >
+                                      ·
+                                    </span>
+                                    <span
+                                      title="Hiển thị nhóm cha để giữ ngữ cảnh cho việc con phù hợp bộ lọc"
+                                      className="inline-flex items-center px-1.5 py-[1px] rounded bg-[#F2F4F7] border border-task-border-subtle text-[#526071] text-[11px] font-medium whitespace-nowrap"
+                                    >
+                                      Nhóm cha · ngữ cảnh
+                                    </span>
+                                  </>
+                                )}
+
                                 <ReviewBadge task={parent} />
 
                                 {!isExpanded &&
@@ -2192,16 +2505,21 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                           const tone =
                                             signal.kind === 'overdue'
                                               ? 'bg-chu-sa-soft border-chu-sa-border text-chu-sa'
-                                              : signal.kind ===
-                                                'pending_approval'
+                                              : signal.kind === 'due_soon' ||
+                                                signal.kind ===
+                                                  'pending_approval'
                                               ? 'bg-minh-kim-soft border-minh-kim-border text-minh-kim-ink'
+                                              : signal.kind === 'new' ||
+                                                signal.kind === 'updated'
+                                              ? 'bg-[#EDF4FB] border-[#C6DCF2] text-[#1D5B9B]'
                                               : 'bg-[#FAF0EE] border-[#E4C2BE] text-[#8B322F]';
                                           return (
                                             <span
                                               key={signal.kind}
                                               className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11px] font-medium whitespace-nowrap tabular-nums ${tone}`}
                                             >
-                                              {signal.kind === 'overdue' && (
+                                              {(signal.kind === 'overdue' ||
+                                                signal.kind === 'due_soon') && (
                                                 <Clock3
                                                   className="w-3 h-3 shrink-0"
                                                   aria-hidden="true"
@@ -2260,20 +2578,19 @@ export const TasksView: React.FC<TasksViewProps> = ({
                       {/* Desktop Column 4: Next Step */}
                       <div
                         className="hidden lg:block min-w-0 text-[13px] leading-[1.42]"
-                        title={parent.nextStep ?? ''}
+                        title={
+                          parent.nextStep ||
+                          (parentSignals.isMissingNextStep
+                            ? 'Thiếu bước tiếp theo'
+                            : '')
+                        }
                       >
-                        {parent.nextStep ? (
-                          <span className="line-clamp-2 break-words text-[#475569]">
-                            {parent.nextStep}
-                          </span>
-                        ) : (
-                          <span className="text-[#C5CDD8] select-none">—</span>
-                        )}
+                        {renderNextStepDesktopCell(parent, parentSignals)}
                       </div>
 
                       {/* Desktop Column 5: Due Date */}
                       <div className="hidden lg:block">
-                        {renderDueDateCell(parent, true)}
+                        {renderDueDateCell(parent, true, parentSignals)}
                       </div>
                     </div>
 
@@ -2290,17 +2607,27 @@ export const TasksView: React.FC<TasksViewProps> = ({
                         {parent.dueDate && (
                           <div className="shrink-0 text-xs text-task-muted flex items-center gap-1">
                             <span>Hạn:</span>
-                            {renderDueDateCell(parent, false)}
+                            {renderDueDateCell(parent, false, parentSignals)}
                           </div>
                         )}
                       </div>
-                      {parent.nextStep && (
+                      {parent.nextStep && parent.nextStep.trim() ? (
                         <div className="text-[13px] text-[#475569] leading-[1.42] break-words">
                           <span className="text-task-muted font-medium">
                             Bước tiếp:{' '}
                           </span>
                           {parent.nextStep}
                         </div>
+                      ) : (
+                        parentSignals.isMissingNextStep && (
+                          <div className="inline-flex items-center gap-1 text-[12px] font-medium text-[#9A6B16]">
+                            <AlertTriangle
+                              className="w-3.5 h-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>Thiếu bước tiếp theo</span>
+                          </div>
+                        )
                       )}
                     </div>
                   </div>
@@ -2314,6 +2641,11 @@ export const TasksView: React.FC<TasksViewProps> = ({
                       {children.map((child, childIdx) => {
                         const isLastChild = childIdx === children.length - 1;
                         const childLinksNode = renderTaskLinkActions(child);
+                        const childSignals =
+                          signalsById.get(child.id) ??
+                          evaluateTaskSignals(child, effectiveNow);
+                        const childFreshnessNode =
+                          renderFreshnessSignal(childSignals);
                         const effChildCat = getEffectiveCategory(
                           child,
                           visiblePool,
@@ -2334,6 +2666,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                           hasDistinctChildCategory ||
                           hasChildDataReview ||
                           Boolean(childLinksNode) ||
+                          Boolean(childFreshnessNode) ||
                           Boolean(child.archivedAt);
 
                         return (
@@ -2408,11 +2741,26 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                               </span>
                                             )}
                                           {childLinksNode}
+                                          {childFreshnessNode && (
+                                            <>
+                                              {(hasDistinctChildCategory ||
+                                                childLinksNode) && (
+                                                <span
+                                                  className="text-[#CBD3DC] select-none"
+                                                  aria-hidden="true"
+                                                >
+                                                  ·
+                                                </span>
+                                              )}
+                                              {childFreshnessNode}
+                                            </>
+                                          )}
                                           <ReviewBadge task={child} />
                                           {child.archivedAt && (
                                             <>
                                               {(hasDistinctChildCategory ||
-                                                childLinksNode) && (
+                                                childLinksNode ||
+                                                childFreshnessNode) && (
                                                 <span
                                                   className="text-[#CBD3DC] select-none"
                                                   aria-hidden="true"
@@ -2460,22 +2808,19 @@ export const TasksView: React.FC<TasksViewProps> = ({
                               {/* Desktop Column 4: Child Next Step */}
                               <div
                                 className="hidden lg:block min-w-0 text-[13px] leading-[1.42]"
-                                title={child.nextStep ?? ''}
+                                title={
+                                  child.nextStep ||
+                                  (childSignals.isMissingNextStep
+                                    ? 'Thiếu bước tiếp theo'
+                                    : '')
+                                }
                               >
-                                {child.nextStep ? (
-                                  <span className="line-clamp-2 break-words text-[#475569]">
-                                    {child.nextStep}
-                                  </span>
-                                ) : (
-                                  <span className="text-[#C5CDD8] select-none">
-                                    —
-                                  </span>
-                                )}
+                                {renderNextStepDesktopCell(child, childSignals)}
                               </div>
 
                               {/* Desktop Column 5: Child Due Date */}
                               <div className="hidden lg:block">
-                                {renderDueDateCell(child, true)}
+                                {renderDueDateCell(child, true, childSignals)}
                               </div>
                             </div>
 
@@ -2488,17 +2833,31 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                 {child.dueDate && (
                                   <div className="shrink-0 text-xs text-task-muted flex items-center gap-1">
                                     <span>Hạn:</span>
-                                    {renderDueDateCell(child, false)}
+                                    {renderDueDateCell(
+                                      child,
+                                      false,
+                                      childSignals
+                                    )}
                                   </div>
                                 )}
                               </div>
-                              {child.nextStep && (
+                              {child.nextStep && child.nextStep.trim() ? (
                                 <div className="text-[13px] text-[#475569] leading-[1.42] break-words">
                                   <span className="text-task-muted font-medium">
                                     Bước tiếp:{' '}
                                   </span>
                                   {child.nextStep}
                                 </div>
+                              ) : (
+                                childSignals.isMissingNextStep && (
+                                  <div className="inline-flex items-center gap-1 text-[12px] font-medium text-[#9A6B16]">
+                                    <AlertTriangle
+                                      className="w-3.5 h-3.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                    <span>Thiếu bước tiếp theo</span>
+                                  </div>
+                                )
                               )}
                             </div>
                           </div>

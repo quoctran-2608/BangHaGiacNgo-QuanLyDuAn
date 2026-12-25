@@ -261,3 +261,161 @@ test('UI.1 Information Hierarchy: preserves categories, links, review warning, s
   assert.match(html, /Thu gọn việc con/);
   assert.match(html, /Xem việc đã lưu trữ/);
 });
+
+test('UI.2 Quick Filters & Smart Signals: renders all 6 quick filters in order with accurate counts and row signals', () => {
+  // 2026-12-25 10:00 VN
+  const refNow = new Date('2026-12-25T03:00:00.000Z');
+  const ui2Tasks: TaskItem[] = [
+    {
+      ...sampleTasks[0],
+      id: 'tbhgn_1',
+      displayCode: '1',
+      parentId: null,
+      status: 'Đang làm',
+      nextStep: null, // missing next step (Đang làm + empty nextStep)
+      dueDate: '2026-12-25', // due today (Sắp đến hạn, NOT overdue)
+      createdAt: '2026-12-25T00:00:00.000Z', // Mới (3h ago)
+      updatedAt: '2026-12-25T02:00:00.000Z',
+    },
+    {
+      ...sampleTasks[1],
+      id: 'tbhgn_3',
+      displayCode: '3',
+      parentId: null,
+      status: 'Đang làm',
+      nextStep: 'Rà soát nguồn',
+      dueDate: '2026-12-30', // later
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-24T12:00:00.000Z', // Vừa cập nhật
+    },
+    {
+      ...sampleTasks[2],
+      id: 'tbhgn_3_1',
+      displayCode: '3.1',
+      parentId: 'tbhgn_3',
+      status: 'Hoàn thành',
+      nextStep: null,
+      dueDate: '2026-12-20', // completed -> NEVER overdue
+      createdAt: null,
+      updatedAt: '2026-12-25T02:30:00.000Z', // completed CAN show Vừa cập nhật
+    },
+    {
+      ...sampleTasks[3],
+      id: 'tbhgn_3_2',
+      displayCode: '3.2',
+      parentId: 'tbhgn_3',
+      status: 'Đang làm',
+      nextStep: 'Bổ sung tài liệu',
+      dueDate: '2026-12-23', // Quá hạn 2 ngày
+      createdAt: null,
+      updatedAt: '2026-12-10T00:00:00.000Z',
+      reviewFlags: [],
+    },
+  ];
+
+  const html = renderToStaticMarkup(
+    React.createElement(TasksView, {
+      tasks: ui2Tasks,
+      categories: sampleCategories,
+      members: sampleMembers,
+      currentUser: sampleMembers[0],
+      referenceDate: refNow,
+      onSelectTask: () => {},
+      onOpenNewTask: () => {},
+      onNavigateToDocuments: () => {},
+    })
+  );
+
+  // 6 quick filters in exact order with real pre-filter counts
+  const labels = [
+    'Tất cả công việc: 4 công việc',
+    'Quá hạn: 1 công việc',
+    'Sắp đến hạn: 1 công việc',
+    'Mới: 1 công việc',
+    'Vừa cập nhật: 2 công việc',
+    'Cần chú ý: 2 công việc',
+  ];
+  let lastIndex = -1;
+  for (const label of labels) {
+    const idx = html.indexOf(`aria-label="${label}"`);
+    assert.ok(idx > lastIndex, `Expected quick filter "${label}" in order`);
+    lastIndex = idx;
+  }
+
+  // Row signals rendered cleanly
+  assert.match(html, /Đến hạn hôm nay/);
+  assert.match(html, /Quá hạn 2 ngày/);
+  assert.match(html, /Thiếu bước tiếp theo/);
+  assert.match(html, />Mới</);
+  assert.match(html, /Vừa cập nhật/);
+});
+
+test('UI.2 Contextual Parent-Child Filtering: keeps context-only parent header, expands matching child, and excludes parent from matched count', () => {
+  const refNow = new Date('2026-12-25T03:00:00.000Z');
+  const contextTasks: TaskItem[] = [
+    {
+      ...sampleTasks[1],
+      id: 'tbhgn_9',
+      displayCode: '9',
+      parentId: null,
+      status: 'Đang làm',
+      nextStep: 'Tiến độ bình thường',
+      dueDate: '2027-01-20',
+      createdAt: null,
+      updatedAt: null,
+    },
+    {
+      ...sampleTasks[3],
+      id: 'tbhgn_9_1',
+      displayCode: '9.1',
+      parentId: 'tbhgn_9',
+      title: 'Hạng mục con quá hạn',
+      status: 'Đang làm',
+      nextStep: 'Xử lý ngay',
+      dueDate: '2026-12-22', // Quá hạn 3 ngày
+      createdAt: null,
+      updatedAt: null,
+      reviewFlags: [],
+    },
+    {
+      ...sampleTasks[2],
+      id: 'tbhgn_9_2',
+      displayCode: '9.2',
+      parentId: 'tbhgn_9',
+      title: 'Hạng mục con đúng hạn',
+      status: 'Đang làm',
+      nextStep: 'Bình thường',
+      dueDate: '2027-01-15',
+      createdAt: null,
+      updatedAt: null,
+    },
+  ];
+
+  const html = renderToStaticMarkup(
+    React.createElement(TasksView, {
+      tasks: contextTasks,
+      categories: sampleCategories,
+      members: sampleMembers,
+      currentUser: sampleMembers[0],
+      referenceDate: refNow,
+      initialQuickFilter: 'overdue',
+      onSelectTask: () => {},
+      onOpenNewTask: () => {},
+      onNavigateToDocuments: () => {},
+    })
+  );
+
+  // Parent is kept as context header and auto-expanded
+  assert.match(html, /id="task-group-tbhgn_9"/);
+  assert.match(html, /Nhóm cha · ngữ cảnh/);
+  assert.match(html, /aria-expanded="true"/);
+
+  // Only matching child is rendered, non-matching child is filtered out
+  assert.match(html, /Hạng mục con quá hạn/);
+  assert.match(html, /Quá hạn 3 ngày/);
+  assert.doesNotMatch(html, /Hạng mục con đúng hạn/);
+
+  // Matched count is strictly 1/3 (context-only parent is NOT counted!)
+  assert.match(html, /Đang xem 1 trên 3 công việc/);
+  assert.match(html, />1\/3</);
+});

@@ -120,6 +120,7 @@ function mapTaskDoc(id: string, data: Record<string, unknown>): TaskItem {
       ? (data.reviewFlags as TaskItem['reviewFlags'])
       : [],
     version: typeof data.version === 'number' ? data.version : 1,
+    createdAt: toIsoString(data.createdAt),
     updatedAt: toIsoString(data.updatedAt),
     updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : null,
     updatedByUid:

@@ -64,6 +64,8 @@ export interface TaskItem {
   /** ISO date string YYYY-MM-DD or null */
   dueDate: string | null;
   lastCheckedAt?: string | null;
+  /** Optional ISO timestamp string if present on source document (read-only; never guessed from updatedAt) */
+  createdAt?: string | null;
   /** ISO timestamp string or null before first edit */
   updatedAt: string | null;
   updatedBy: string | null;
