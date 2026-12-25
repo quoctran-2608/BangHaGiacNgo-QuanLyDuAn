@@ -214,17 +214,16 @@ test('UI.1 Visual Foundation: standardizes pure white surfaces and neutral borde
   assert.match(html, /rounded-xl/);
 });
 
-test('UI.1 Parent-Child Hierarchy: renders chevron, tree connectors, indentation, progress summary, and independent Chi tiết button', () => {
+test('UI.1 Parent-Child Hierarchy: renders chevron, tree connectors, indentation, progress summary, and independent parent detail trigger', () => {
   const html = renderTasksView();
 
-  // Expanded parent exposes chevron controls and independent detail button
+  // Expanded parent exposes chevron controls and independent detail trigger on the title
   assert.match(html, /aria-controls="task-children-tbhgn_3"/);
   assert.match(html, /aria-expanded="true"/);
   assert.match(
     html,
     /aria-label="Mở chi tiết công việc 3: Xây dựng thư viện tư liệu"/
   );
-  assert.match(html, /Chi tiết/);
 
   // Compact subtask progress without altering parent business status (parent remains Đang làm with 1/2 done)
   assert.match(html, /1\/2/);
@@ -326,9 +325,10 @@ test('UI.2 Quick Filters & Smart Signals: renders all 6 quick filters in order w
     })
   );
 
-  // 6 quick filters in exact order with real pre-filter counts
+  // 7 quick filters (including Chờ duyệt and Mới) in exact order with real pre-filter counts
   const labels = [
     'Tất cả công việc: 4 công việc',
+    'Chờ duyệt: 0 công việc',
     'Quá hạn: 1 công việc',
     'Sắp đến hạn: 1 công việc',
     'Mới: 1 công việc',
@@ -443,10 +443,11 @@ test('UI.3 createdAt graceful handling: hides Mới quick filter when no task ha
 
   // "Mới" filter is hidden when dataset has zero valid createdAt
   assert.doesNotMatch(html, /aria-label="Mới:/);
-  // "Vừa cập nhật" and the remaining 4 filters stay active
+  // "Chờ duyệt", "Vừa cập nhật", and the remaining 4 filters stay active (6 cards -> lg:grid-cols-6)
   assert.match(html, /aria-label="Tất cả công việc: 4 công việc"/);
+  assert.match(html, /aria-label="Chờ duyệt: 1 công việc"/);
   assert.match(html, /aria-label="Vừa cập nhật: 1 công việc"/);
-  assert.match(html, /lg:grid-cols-5/);
+  assert.match(html, /lg:grid-cols-6/);
 });
 
 test('UI.3 Recent Updates & Xem tất cả: renders top 3 updates with parent context, excludes "Vừa hoàn thành", and preserves Mới tasks in Xem tất cả', () => {
@@ -512,23 +513,26 @@ test('UI.3 Recent Updates & Xem tất cả: renders top 3 updates with parent co
   assert.match(htmlDefault, /Cập nhật mới nhất/);
   assert.match(htmlDefault, /4<\/strong> việc trong 48 giờ/);
   assert.match(htmlDefault, /Xem tất cả/);
-  // Child shows parent context & completed task never says "Vừa hoàn thành"
-  assert.match(htmlDefault, /Thuộc .*\[10\].*Thiết kế &amp; Phát triển App/);
+  // Child shows unboxed parent context & completed task never says "Vừa hoàn thành"
+  assert.match(
+    htmlDefault,
+    /Thuộc[\s\S]*?10[\s\S]*?·[\s\S]*?Thiết kế &amp; Phát triển App/
+  );
   assert.match(htmlDefault, /5 phút trước/);
   assert.doesNotMatch(htmlDefault, /Vừa hoàn thành/);
 
-  // Recent panel section renders strictly 3 summary rows (10.1, 10.2, 100); [10] appears only as parent context
+  // Recent panel section renders strictly 3 summary rows (10.1, 10.2, 100); parent 10 appears only as parent context
   const panelSectionMatch = htmlDefault.match(
     /<section aria-label="Cập nhật mới nhất trong 48 giờ"[\s\S]*?<\/section>/
   );
   assert.ok(panelSectionMatch, 'Expected RecentUpdatesPanel section');
   const panelHtml = panelSectionMatch[0];
-  const recentItemButtons = panelHtml.match(/<button type="button" class="w-full text-left /g) ?? [];
+  const recentItemButtons = panelHtml.match(/data-summary-row="recent"/g) ?? [];
   assert.equal(recentItemButtons.length, 3);
-  assert.match(panelHtml, /\[10\.1\]/);
-  assert.match(panelHtml, /\[10\.2\]/);
-  assert.match(panelHtml, /\[100\]/);
-  assert.doesNotMatch(panelHtml, /border-\[#E2E7EC\][^>]*>\[10\]<\/span>/);
+  assert.match(panelHtml, />10\.1<\/span>/);
+  assert.match(panelHtml, />10\.2<\/span>/);
+  assert.match(panelHtml, />100\.<\/span>/);
+  assert.doesNotMatch(panelHtml, />10\.<\/span>/);
 
   // "Xem tất cả" mode includes Mới task (10.2) AND updated tasks
   const htmlAllRecent = renderToStaticMarkup(
@@ -630,10 +634,173 @@ test('UI.3 View Modes & Smart Collapsed Groups: Flat List keeps parent context; 
   );
 
   assert.match(htmlFlat, /aria-label="Danh sách công việc dạng phẳng"/);
-  assert.match(htmlFlat, /Thuộc .*\[7\].*Nhóm thu gọn mặc định/);
+  assert.match(
+    htmlFlat,
+    /Thuộc[\s\S]*?7[\s\S]*?·[\s\S]*?Nhóm thu gọn mặc định/
+  );
   // Overdue child 7.1 appears BEFORE healthy parent 7 and completed child 7.2 in priority sort
   const idx71 = htmlFlat.indexOf('id="task-flat-tbhgn_7_1"');
   const idx7 = htmlFlat.indexOf('id="task-flat-tbhgn_7"');
   const idx72 = htmlFlat.indexOf('id="task-flat-tbhgn_7_2"');
   assert.ok(idx71 > 0 && idx7 > idx71 && idx72 > idx7);
 });
+
+test('UI.6 Quick Filter Harmony, Conditional Deadline Note & Attention Breakdown', () => {
+  const refNow = new Date('2026-12-25T03:00:00.000Z');
+  const noDueTasks: TaskItem[] = sampleTasks.map((t) => ({
+    ...t,
+    dueDate: null,
+  }));
+
+  // 0 active tasks with valid dueDate -> conditional deadline note appears
+  const htmlNoDue = renderToStaticMarkup(
+    React.createElement(TasksView, {
+      tasks: noDueTasks,
+      categories: sampleCategories,
+      members: sampleMembers,
+      currentUser: sampleMembers[0],
+      referenceDate: refNow,
+      onSelectTask: () => {},
+      onOpenNewTask: () => {},
+      onNavigateToDocuments: () => {},
+    })
+  );
+  assert.match(
+    htmlNoDue,
+    /Chưa có công việc đặt hạn xử lý · Không có việc quá hạn/
+  );
+  assert.match(htmlNoDue, /aria-label="Chờ duyệt: 1 công việc"/);
+
+  // >= 1 active task with valid dueDate -> conditional deadline note MUST be hidden
+  const htmlWithDue = renderToStaticMarkup(
+    React.createElement(TasksView, {
+      tasks: sampleTasks,
+      categories: sampleCategories,
+      members: sampleMembers,
+      currentUser: sampleMembers[0],
+      referenceDate: refNow,
+      onSelectTask: () => {},
+      onOpenNewTask: () => {},
+      onNavigateToDocuments: () => {},
+    })
+  );
+  assert.doesNotMatch(htmlWithDue, /Chưa có công việc đặt hạn xử lý/);
+
+  // Attention breakdown strip appears when quick filter is "attention"
+  const htmlAttention = renderToStaticMarkup(
+    React.createElement(TasksView, {
+      tasks: sampleTasks,
+      categories: sampleCategories,
+      members: sampleMembers,
+      currentUser: sampleMembers[0],
+      referenceDate: refNow,
+      initialQuickFilter: 'attention',
+      onSelectTask: () => {},
+      onOpenNewTask: () => {},
+      onNavigateToDocuments: () => {},
+    })
+  );
+  assert.match(htmlAttention, /Gồm[\s\S]*?1[\s\S]*?việc cần chú ý:/);
+  assert.match(htmlAttention, /Chờ duyệt \([\s\S]*?1[\s\S]*?\)/);
+  assert.match(htmlAttention, /Cần rà soát \([\s\S]*?1[\s\S]*?\)/);
+});
+
+test('UI.6 Grouped Child Category De-duplication & Wider Desktop Title Column', () => {
+  const htmlGrouped = renderTasksView();
+
+  // Wider desktop column layout allocates ~45% to title column
+  assert.match(htmlGrouped, /minmax\(0,45fr\)/);
+
+  // Inside expanded group 3 (category Nghiên cứu):
+  // - child 3.1 (same category Nghiên cứu) omits CategoryChip
+  // - child 3.2 (different category Đề cương) displays CategoryChip
+  const childrenSectionMatch = htmlGrouped.match(
+    /id="task-children-tbhgn_3"[\s\S]*?<\/div><\/div><\/section>/
+  );
+  const childrenStart = htmlGrouped.indexOf('id="task-children-tbhgn_3"');
+  assert.ok(childrenStart > 0);
+  const childrenSlice = htmlGrouped.slice(childrenStart);
+  assert.doesNotMatch(childrenSlice, /title="Hạng mục: Nghiên cứu"/);
+  assert.match(childrenSlice, /title="Hạng mục: Đề cương"/);
+  assert.ok(childrenSectionMatch || childrenStart > 0);
+
+  // In Flat List mode, child 3.1 ALWAYS displays its CategoryChip
+  const htmlFlat = renderToStaticMarkup(
+    React.createElement(TasksView, {
+      tasks: sampleTasks,
+      categories: sampleCategories,
+      members: sampleMembers,
+      currentUser: sampleMembers[0],
+      initialViewMode: 'flat',
+      onSelectTask: () => {},
+      onOpenNewTask: () => {},
+      onNavigateToDocuments: () => {},
+    })
+  );
+  const flat31Start = htmlFlat.indexOf('id="task-flat-tbhgn_3_1"');
+  const flat32Start = htmlFlat.indexOf('id="task-flat-tbhgn_3_2"');
+  assert.ok(flat31Start > 0 && flat32Start > flat31Start);
+  assert.match(
+    htmlFlat.slice(flat31Start, flat32Start),
+    /title="Hạng mục: Nghiên cứu"/
+  );
+});
+
+test('UI.6 RecentUpdatesPanel Pastel Header, Clean Row Labels & Mobile 1-Item Preview', () => {
+  const refNow = new Date('2026-12-25T03:00:00.000Z');
+  const recentTasks: TaskItem[] = [
+    {
+      ...sampleTasks[1],
+      id: 'tbhgn_3',
+      displayCode: '3',
+      parentId: null,
+      createdAt: null,
+      updatedAt: '2026-12-25T02:55:00.000Z',
+    },
+    {
+      ...sampleTasks[2],
+      id: 'tbhgn_3_1',
+      displayCode: '3.1',
+      parentId: 'tbhgn_3',
+      createdAt: '2026-12-25T02:45:00.000Z',
+      updatedAt: '2026-12-25T02:45:00.000Z',
+    },
+    {
+      ...sampleTasks[0],
+      id: 'tbhgn_1',
+      displayCode: '1',
+      parentId: null,
+      createdAt: null,
+      updatedAt: '2026-12-25T02:30:00.000Z',
+    },
+  ];
+
+  const html = renderToStaticMarkup(
+    React.createElement(TasksView, {
+      tasks: recentTasks,
+      categories: sampleCategories,
+      members: sampleMembers,
+      currentUser: sampleMembers[0],
+      referenceDate: refNow,
+      onSelectTask: () => {},
+      onOpenNewTask: () => {},
+      onNavigateToDocuments: () => {},
+    })
+  );
+
+  const panelMatch = html.match(
+    /<section aria-label="Cập nhật mới nhất trong 48 giờ"[\s\S]*?<\/section>/
+  );
+  assert.ok(panelMatch, 'Expected RecentUpdatesPanel section');
+  const panelHtml = panelMatch[0];
+
+  // Soft pastel blue header aligned with OverviewView
+  assert.match(panelHtml, /bg-\[#EAF3FA\]/);
+  // Omits redundant "Vừa cập nhật" inside panel rows while preserving "Mới" for valid createdAt
+  assert.doesNotMatch(panelHtml, /Vừa cập nhật/);
+  assert.match(panelHtml, />Mới<\/span>/);
+  // Mobile defaults to 1 preview item: rows 2 & 3 use hidden sm:flex
+  const mobileHiddenRows = panelHtml.match(/hidden sm:flex/g) ?? [];
+  assert.equal(mobileHiddenRows.length, 2);
+});
+

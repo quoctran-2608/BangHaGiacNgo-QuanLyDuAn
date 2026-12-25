@@ -5,6 +5,7 @@ import {
   Archive,
   ArrowUp,
   BookOpen,
+  CalendarClock,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
@@ -12,10 +13,13 @@ import {
   Clock3,
   ExternalLink,
   FileCheck2,
+  FilePlus2,
+  Flag,
   History,
+  Info,
+  Layers,
   Library,
   Link2Off,
-  PanelRightOpen,
   Plus,
   RotateCcw,
   Search,
@@ -39,8 +43,10 @@ import {
 } from '../utils/taskHelpers';
 import {
   buildFilteredTaskTree,
+  computeAttentionBreakdown,
   computeTaskQuickFilterCounts,
   evaluateTaskSignals,
+  hasAnyValidDueDate,
   matchesTaskQuickFilter,
   summarizeChildGroupSignals,
   type TaskQuickFilterKey,
@@ -58,6 +64,7 @@ import {
   type TaskViewMode,
 } from '../utils/taskActivity';
 import { isReplacedTemporaryAccountEmail } from '../utils/memberMapping';
+import { CategoryChip } from './CategoryChip';
 import { RecentUpdatesPanel } from './RecentUpdatesPanel';
 import { ReviewBadge } from './ReviewBadge';
 import { StatusBadge } from './StatusBadge';
@@ -85,44 +92,114 @@ interface TasksViewProps {
 }
 
 const DESKTOP_GRID_COLS =
-  'lg:grid lg:grid-cols-[minmax(0,2.25fr)_136px_minmax(0,0.92fr)_minmax(0,1.08fr)_112px] xl:grid-cols-[minmax(0,1fr)_144px_168px_206px_120px] lg:items-center lg:gap-3 xl:gap-4';
+  'lg:grid lg:grid-cols-[minmax(0,45fr)_minmax(116px,14fr)_minmax(110px,15fr)_minmax(130px,17fr)_minmax(76px,9fr)] lg:items-center lg:gap-3 xl:gap-4';
 
-const QUICK_FILTER_ITEMS: Array<{
-  key: TaskQuickFilterKey;
+function formatUnboxedTaskCode(displayCode: string, isChild: boolean): string {
+  if (isChild || displayCode.includes('.')) {
+    return displayCode;
+  }
+  return `${displayCode}.`;
+}
+
+type QuickFilterCardKey = TaskQuickFilterKey | 'pending_approval';
+
+interface QuickFilterCardMeta {
+  key: QuickFilterCardKey;
   label: string;
-  mobileLabel?: string;
+  ariaBase: string;
   description: string;
-}> = [
+  bg: string;
+  border: string;
+  accent: string;
+  text: string;
+  iconColor: string;
+  icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
+}
+
+const QUICK_FILTER_ITEMS: QuickFilterCardMeta[] = [
   {
     key: 'all',
-    label: 'Tất cả công việc',
-    mobileLabel: 'Tất cả',
+    label: 'Tất cả',
+    ariaBase: 'Tất cả công việc',
     description: 'Hiển thị toàn bộ công việc đang theo dõi',
+    bg: '#FFFFFF',
+    border: '#D9DFE5',
+    accent: '#14243B',
+    text: '#14243B',
+    iconColor: '#14243B',
+    icon: Layers,
+  },
+  {
+    key: 'pending_approval',
+    label: 'Chờ duyệt',
+    ariaBase: 'Chờ duyệt',
+    description: 'Công việc đang ở trạng thái Chờ duyệt',
+    bg: '#FDF7E3',
+    border: '#EBD594',
+    accent: '#D4A23A',
+    text: '#80601E',
+    iconColor: '#8A631B',
+    icon: Clock3,
   },
   {
     key: 'overdue',
     label: 'Quá hạn',
+    ariaBase: 'Quá hạn',
     description: 'Công việc chưa hoàn thành đã quá hạn xử lý (giờ Việt Nam)',
+    bg: '#FDF0F2',
+    border: '#F0C5CB',
+    accent: '#D46B76',
+    text: '#963746',
+    iconColor: '#963746',
+    icon: AlertCircle,
   },
   {
     key: 'due_soon',
     label: 'Sắp đến hạn',
+    ariaBase: 'Sắp đến hạn',
     description: 'Công việc đến hạn hôm nay hoặc trong 3 ngày tới',
+    bg: '#FFF8E5',
+    border: '#EBD89E',
+    accent: '#D7A742',
+    text: '#80601E',
+    iconColor: '#8F6519',
+    icon: CalendarClock,
   },
   {
     key: 'new',
     label: 'Mới',
+    ariaBase: 'Mới',
     description: 'Công việc mới tạo trong 48 giờ gần đây',
+    bg: '#EEF7F5',
+    border: '#C4E0D8',
+    accent: '#328578',
+    text: '#1F5E54',
+    iconColor: '#2D7368',
+    icon: FilePlus2,
   },
   {
     key: 'updated',
     label: 'Vừa cập nhật',
+    ariaBase: 'Vừa cập nhật',
     description: 'Công việc có cập nhật mới trong 48 giờ gần đây',
+    bg: '#EAF3FA',
+    border: '#C4DDF2',
+    accent: '#4B89BD',
+    text: '#315F86',
+    iconColor: '#315F86',
+    icon: History,
   },
   {
     key: 'attention',
     label: 'Cần chú ý',
+    ariaBase: 'Cần chú ý',
     description: 'Quá hạn, sắp đến hạn, thiếu bước tiếp theo, chờ duyệt hoặc cần rà soát',
+    bg: '#FDF6E3',
+    border: '#E6D199',
+    accent: '#B08A42',
+    text: '#7D5B1C',
+    iconColor: '#8A631B',
+    icon: Flag,
   },
 ];
 
@@ -295,6 +372,71 @@ export const TasksView: React.FC<TasksViewProps> = ({
     () => computeTaskQuickFilterCounts(visiblePool, effectiveNow, signalsById),
     [visiblePool, effectiveNow, signalsById]
   );
+
+  const attentionBreakdown = useMemo(
+    () => computeAttentionBreakdown(visiblePool, effectiveNow, signalsById),
+    [visiblePool, effectiveNow, signalsById]
+  );
+
+  const hasActiveDueDates = useMemo(
+    () => hasAnyValidDueDate(visiblePool),
+    [visiblePool]
+  );
+
+  const attentionBreakdownItems = useMemo(() => {
+    const items: Array<{ key: string; label: string; count: number }> = [];
+    if (attentionBreakdown.overdue > 0) {
+      items.push({ key: 'overdue', label: 'Quá hạn', count: attentionBreakdown.overdue });
+    }
+    if (attentionBreakdown.dueSoon > 0) {
+      items.push({ key: 'dueSoon', label: 'Sắp đến hạn', count: attentionBreakdown.dueSoon });
+    }
+    if (attentionBreakdown.pendingApproval > 0) {
+      items.push({
+        key: 'pendingApproval',
+        label: 'Chờ duyệt',
+        count: attentionBreakdown.pendingApproval,
+      });
+    }
+    if (attentionBreakdown.missingNextStep > 0) {
+      items.push({
+        key: 'missingNextStep',
+        label: 'Thiếu bước tiếp theo',
+        count: attentionBreakdown.missingNextStep,
+      });
+    }
+    if (attentionBreakdown.dataReview > 0) {
+      items.push({
+        key: 'dataReview',
+        label: 'Cần rà soát',
+        count: attentionBreakdown.dataReview,
+      });
+    }
+    return items;
+  }, [attentionBreakdown]);
+
+  const handleSelectQuickFilterCard = (key: QuickFilterCardKey) => {
+    setRecentActivityOnly(false);
+    if (key === 'pending_approval') {
+      const isAlreadyPendingOnly =
+        !recentActivityOnly &&
+        effectiveQuickFilter === 'all' &&
+        statusFilter === 'Chờ duyệt';
+      setQuickFilter('all');
+      setStatusFilter(isAlreadyPendingOnly ? 'all' : 'Chờ duyệt');
+      return;
+    }
+
+    if (statusFilter === 'Chờ duyệt') {
+      setStatusFilter('all');
+    }
+
+    if (key === 'all') {
+      setQuickFilter('all');
+      return;
+    }
+    setQuickFilter((prev) => (prev === key ? 'all' : key));
+  };
 
   const allRecentActivityItems = useMemo(
     () =>
@@ -1709,81 +1851,125 @@ export const TasksView: React.FC<TasksViewProps> = ({
         </div>
       </div>
 
-      {/* UI.2 / UI.3 Quick Filter Strip: hides "Mới" cleanly when dataset has no valid createdAt */}
-      <div
-        role="region"
-        aria-label="Bộ lọc nhanh công việc"
-        className={`grid gap-1.5 sm:gap-2 ${
-          visibleQuickFilterItems.length === 6
-            ? 'grid-cols-3 lg:grid-cols-6'
-            : 'grid-cols-3 lg:grid-cols-5'
-        }`}
-      >
-        {visibleQuickFilterItems.map((item) => {
-          const count = quickFilterCounts[item.key];
-          const isActive =
-            !recentActivityOnly && effectiveQuickFilter === item.key;
-          const countColorClass =
-            item.key === 'all'
-              ? 'text-task-ink'
-              : count === 0
-              ? 'text-[#8A94A3]'
-              : item.key === 'overdue'
-              ? 'text-chu-sa'
-              : item.key === 'new' || item.key === 'updated'
-              ? 'text-[#1D5B9B]'
-              : 'text-[#9A6B16]';
+      {/* UI.6 Pastel Quick Filter Strip (inherited from OverviewView) + Conditional Deadline Note + Attention Breakdown */}
+      <div className="space-y-2">
+        <div
+          role="region"
+          aria-label="Bộ lọc nhanh công việc"
+          className={`grid gap-2 sm:gap-2.5 ${
+            visibleQuickFilterItems.length <= 6
+              ? 'grid-cols-3 lg:grid-cols-6'
+              : 'grid-cols-2 sm:grid-cols-4'
+          }`}
+        >
+          {visibleQuickFilterItems.map((item) => {
+            const count =
+              item.key === 'pending_approval'
+                ? attentionBreakdown.pendingApproval
+                : quickFilterCounts[item.key];
+            const isActive =
+              item.key === 'pending_approval'
+                ? !recentActivityOnly &&
+                  effectiveQuickFilter === 'all' &&
+                  statusFilter === 'Chờ duyệt'
+                : item.key === 'all'
+                ? !recentActivityOnly &&
+                  effectiveQuickFilter === 'all' &&
+                  statusFilter !== 'Chờ duyệt'
+                : !recentActivityOnly && effectiveQuickFilter === item.key;
+            const Icon = item.icon;
 
-          return (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => {
-                setRecentActivityOnly(false);
-                setQuickFilter((prev) =>
-                  item.key === 'all'
-                    ? 'all'
-                    : prev === item.key
-                    ? 'all'
-                    : item.key
-                );
-              }}
-              aria-pressed={isActive}
-              aria-label={`${item.label}: ${count} công việc`}
-              title={item.description}
-              className={`group text-left rounded-xl border px-2.5 py-2 sm:px-3.5 sm:py-2.5 transition-[border-color,background-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-lam-sang min-w-0 ${
-                isActive
-                  ? 'bg-white border-task-navy ring-1 ring-task-navy shadow-[0_2px_8px_-4px_rgba(20,36,59,0.18)]'
-                  : 'bg-white border-task-border hover:border-[#BFC8D3] hover:bg-[#FAFBFD] shadow-[0_1px_2px_rgba(20,36,59,0.03)]'
-              }`}
-            >
-              <div
-                className={`font-mono-tabular text-[17px] sm:text-[19px] font-bold leading-none tabular-nums ${countColorClass}`}
-              >
-                {count}
-              </div>
-              <div
-                className={`mt-1 text-[11.5px] sm:text-[12.5px] leading-snug truncate ${
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => handleSelectQuickFilterCard(item.key)}
+                aria-pressed={isActive}
+                aria-label={`${item.ariaBase}: ${count} công việc`}
+                title={item.description}
+                style={{
+                  backgroundColor: item.bg,
+                  borderColor: isActive ? '#14243B' : item.border,
+                }}
+                className={`group relative overflow-hidden text-left rounded-xl border transition-[transform,border-color,box-shadow] duration-150 hover:-translate-y-[1px] hover:shadow-[0_8px_18px_-14px_rgba(20,36,63,0.22)] focus-visible:outline-2 focus-visible:outline-lam-sang min-w-0 flex flex-col justify-between ${
                   isActive
-                    ? 'font-semibold text-task-ink'
-                    : 'font-medium text-task-muted group-hover:text-task-ink'
+                    ? 'ring-1 ring-task-navy shadow-[0_4px_12px_-6px_rgba(20,36,59,0.24)]'
+                    : 'shadow-[0_1px_2px_rgba(20,36,59,0.03)]'
                 }`}
               >
-                {item.mobileLabel ? (
-                  <>
-                    <span className="sm:hidden">{item.mobileLabel}</span>
-                    <span className="hidden sm:inline">{item.label}</span>
-                  </>
-                ) : (
-                  item.label
-                )}
-              </div>
-            </button>
-          );
-        })}
+                <span
+                  aria-hidden="true"
+                  className="block h-[2.5px] w-full shrink-0"
+                  style={{
+                    backgroundColor: isActive ? '#14243B' : item.accent,
+                  }}
+                />
+                <div className="px-2.5 py-2 sm:px-3 sm:py-2.5 flex flex-col justify-between gap-1.5">
+                  <div className="flex items-center justify-between gap-1.5 min-w-0">
+                    <span
+                      style={{ color: item.text }}
+                      className="text-[11.5px] sm:text-[12px] font-semibold leading-tight truncate"
+                    >
+                      {item.label}
+                    </span>
+                    <Icon
+                      style={{ color: item.iconColor }}
+                      className="w-3.5 h-3.5 shrink-0 opacity-80"
+                    />
+                  </div>
+                  <div
+                    style={{ color: item.text }}
+                    className={`font-mono-tabular text-[19px] sm:text-[22px] font-bold leading-none tracking-tight tabular-nums ${
+                      item.key !== 'all' && count === 0 ? 'opacity-65' : ''
+                    }`}
+                  >
+                    {count}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Conditional Deadline Note: strictly rendered ONLY when 0 active tasks have a valid dueDate */}
+        {visiblePool.length > 0 && !hasActiveDueDates && (
+          <p className="flex items-center gap-1.5 px-1 text-[11.5px] sm:text-xs text-task-muted leading-snug">
+            <Info
+              className="w-3.5 h-3.5 text-[#8A94A3] shrink-0"
+              aria-hidden="true"
+            />
+            <span>Chưa có công việc đặt hạn xử lý · Không có việc quá hạn</span>
+          </p>
+        )}
+
+        {/* Inline Breakdown when "Cần chú ý" quick filter is active */}
+        {!recentActivityOnly &&
+          effectiveQuickFilter === 'attention' &&
+          attentionBreakdownItems.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 rounded-lg bg-[#FDF6E3]/70 border border-[#E6D199] text-[11.5px] text-[#7D5B1C]">
+              <span className="font-semibold">
+                Gồm {attentionBreakdown.total} việc cần chú ý:
+              </span>
+              {attentionBreakdownItems.map((b, idx) => (
+                <React.Fragment key={b.key}>
+                  {idx > 0 && (
+                    <span className="text-[#CBB67E]" aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  <span className="tabular-nums">
+                    {b.label} ({b.count})
+                  </span>
+                </React.Fragment>
+              ))}
+              <span className="text-[#9A7E44]">
+                (một việc có thể có nhiều cảnh báo)
+              </span>
+            </div>
+          )}
       </div>
 
-      {/* UI.3 Activity-First Summary: Recent Updates in the last 48 hours */}
+      {/* UI.3 / UI.6 Activity-First Summary: Recent Updates in the last 48 hours */}
       <RecentUpdatesPanel
         items={topRecentActivityItems}
         totalRecentCount={allRecentActivityItems.length}
@@ -2419,7 +2605,6 @@ export const TasksView: React.FC<TasksViewProps> = ({
                 visiblePool,
                 categories
               );
-              const catLabel = effCat.category || 'Chưa phân hạng mục';
               const linksNode = renderTaskLinkActions(task);
               const freshnessNode = renderFreshnessSignal(taskSignals);
               const hasOpenPopover = openLinkMenu?.taskId === task.id;
@@ -2434,93 +2619,99 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   }`}
                 >
                   <div className={DESKTOP_GRID_COLS}>
-                    {/* Column 1: Parent Context (if child) + Code + Title + Metadata */}
+                    {/* Column 1: Parent Context (if child) + Unboxed Code + Title + Metadata */}
                     <div className="min-w-0">
                       {parentContext && (
-                        <div className="mb-1 text-[12px] text-task-muted leading-snug break-words">
+                        <div className="mb-1 text-[11.5px] text-task-muted leading-snug break-words">
                           Thuộc{' '}
-                          <span className="font-mono-tabular font-medium text-[#33465E]">
-                            [{parentContext.displayCode}]
+                          <span className="font-mono-tabular font-medium text-[#475569]">
+                            {parentContext.displayCode}
+                          </span>{' '}
+                          <span className="text-[#CBD3DC]" aria-hidden="true">
+                            ·
                           </span>{' '}
                           <span>{parentContext.title}</span>
                         </div>
                       )}
                       {isOrphan && (
-                        <div className="mb-1 text-[12px] text-task-muted leading-snug">
+                        <div className="mb-1 text-[11.5px] text-task-muted leading-snug">
                           Thuộc nhóm cha không khả dụng
                         </div>
                       )}
 
                       <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-start gap-2 min-w-0 flex-1">
-                          <span
-                            className={`font-mono-tabular text-[11px] font-semibold min-w-[28px] h-[22px] px-1.5 inline-flex items-center justify-center rounded-md border shrink-0 mt-[1px] ${
-                              task.parentId
-                                ? 'bg-[#F8FAFC] border-[#E2E7EC] text-[#526071]'
-                                : 'bg-[#EEF2F6] border-task-border text-task-ink'
-                            }`}
+                        <div className="min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectTask(task.id);
+                            }}
+                            aria-label={`Mở chi tiết công việc ${task.displayCode}: ${task.title}`}
+                            className="text-left w-full group focus-visible:outline-2 focus-visible:outline-lam-sang rounded-sm"
                           >
-                            {task.displayCode}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onSelectTask(task.id);
-                              }}
-                              className="text-left w-full group focus-visible:outline-2 focus-visible:outline-lam-sang rounded-sm"
-                            >
+                            <div className="flex items-baseline gap-1.5 flex-wrap">
+                              <span
+                                className={`font-mono-tabular shrink-0 ${
+                                  task.parentId
+                                    ? 'text-[12px] font-medium text-task-muted'
+                                    : 'text-[13px] font-bold text-[#9A7738]'
+                                }`}
+                              >
+                                {formatUnboxedTaskCode(
+                                  task.displayCode,
+                                  Boolean(task.parentId)
+                                )}
+                              </span>
                               <span className="text-[14.5px] font-semibold tracking-[-0.01em] text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/80 underline-offset-4 leading-[1.38] break-words transition-colors">
                                 {task.title}
                               </span>
-                            </button>
-
-                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-5 text-task-muted">
-                              <span
-                                title={`Hạng mục: ${catLabel}`}
-                                className="truncate max-w-[200px] sm:max-w-[240px]"
-                              >
-                                {catLabel}
-                              </span>
-                              {linksNode && (
-                                <>
-                                  <span
-                                    className="text-[#CBD3DC] select-none"
-                                    aria-hidden="true"
-                                  >
-                                    ·
-                                  </span>
-                                  {linksNode}
-                                </>
-                              )}
-                              {freshnessNode && (
-                                <>
-                                  <span
-                                    className="text-[#CBD3DC] select-none"
-                                    aria-hidden="true"
-                                  >
-                                    ·
-                                  </span>
-                                  {freshnessNode}
-                                </>
-                              )}
-                              <ReviewBadge task={task} />
-                              {task.archivedAt && (
-                                <>
-                                  <span
-                                    className="text-[#CBD3DC] select-none"
-                                    aria-hidden="true"
-                                  >
-                                    ·
-                                  </span>
-                                  <span className="inline-flex items-center gap-1 text-task-muted">
-                                    <Archive className="w-3 h-3 shrink-0" />
-                                    <span>Đã lưu trữ</span>
-                                  </span>
-                                </>
-                              )}
                             </div>
+                          </button>
+
+                          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-5 text-task-muted">
+                            <CategoryChip
+                              categoryId={effCat.categoryId}
+                              categoryName={effCat.category}
+                              color={effCat.color}
+                            />
+                            {linksNode && (
+                              <>
+                                <span
+                                  className="text-[#CBD3DC] select-none"
+                                  aria-hidden="true"
+                                >
+                                  ·
+                                </span>
+                                {linksNode}
+                              </>
+                            )}
+                            {freshnessNode && (
+                              <>
+                                <span
+                                  className="text-[#CBD3DC] select-none"
+                                  aria-hidden="true"
+                                >
+                                  ·
+                                </span>
+                                {freshnessNode}
+                              </>
+                            )}
+                            <ReviewBadge task={task} />
+                            {task.archivedAt && (
+                              <>
+                                <span
+                                  className="text-[#CBD3DC] select-none"
+                                  aria-hidden="true"
+                                >
+                                  ·
+                                </span>
+                                <span className="inline-flex items-center gap-1 text-task-muted">
+                                  <Archive className="w-3 h-3 shrink-0" />
+                                  <span>Đã lưu trữ</span>
+                                </span>
+                              </>
+                            )}
                           </div>
                         </div>
 
@@ -2536,7 +2727,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                         status={task.status}
                         compact
                         soft
-                        className="min-w-[120px]"
+                        className="min-w-[108px]"
                       />
                     </div>
 
@@ -2642,8 +2833,6 @@ export const TasksView: React.FC<TasksViewProps> = ({
                 visiblePool,
                 categories
               );
-              const parentCategoryLabel =
-                effCat.category || 'Chưa phân hạng mục';
               const parentLinksNode = renderTaskLinkActions(parent);
               const parentFreshnessNode = renderFreshnessSignal(parentSignals);
               const isParentDone =
@@ -2720,9 +2909,9 @@ export const TasksView: React.FC<TasksViewProps> = ({
                         </div>
 
                         <div className="flex-1 min-w-0">
-                          {/* Mobile (< sm) Compact Top Header: Chevron + Code <-> Chi tiết + StatusBadge */}
-                          <div className="flex sm:hidden flex-wrap items-center justify-between gap-x-2 gap-y-1.5 mb-1.5">
-                            <div className="inline-flex items-center gap-1.5 shrink-0">
+                          {/* Mobile (< sm) Compact Top Header: Chevron + Unboxed Code <-> StatusBadge */}
+                          <div className="flex sm:hidden items-start justify-between gap-2">
+                            <div className="flex items-start gap-1.5 min-w-0 flex-1">
                               {hasChildren && (
                                 <button
                                   type="button"
@@ -2737,7 +2926,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                       ? `Thu gọn ${subtaskCountLabel} của ${parent.displayCode}`
                                       : `Mở rộng ${subtaskCountLabel} của ${parent.displayCode}`
                                   }
-                                  className={`relative -ml-1 w-6 h-6 inline-flex items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-lam-sang before:content-[''] before:absolute before:-inset-2.5 ${
+                                  className={`relative -ml-1 mt-0.5 w-6 h-6 inline-flex items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-lam-sang before:content-[''] before:absolute before:-inset-2 shrink-0 ${
                                     isExpanded
                                       ? 'text-task-ink bg-[#EEF2F6]'
                                       : 'text-task-muted hover:bg-[#F2F5F8] hover:text-task-ink'
@@ -2751,97 +2940,72 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                   />
                                 </button>
                               )}
-                              <span className="font-mono-tabular text-[11px] font-semibold min-w-[26px] h-[22px] px-1.5 inline-flex items-center justify-center rounded-md bg-[#EEF2F6] border border-task-border text-task-ink shrink-0">
-                                {parent.displayCode}
-                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectTask(parent.id);
+                                }}
+                                aria-label={`Mở chi tiết công việc ${parent.displayCode}: ${parent.title}`}
+                                className="text-left min-w-0 flex-1 group focus-visible:outline-2 focus-visible:outline-lam-sang rounded-sm"
+                              >
+                                <span className="font-mono-tabular text-[13px] font-bold text-[#9A7738] mr-1.5">
+                                  {formatUnboxedTaskCode(
+                                    parent.displayCode,
+                                    Boolean(isOrphanChildGroup)
+                                  )}
+                                </span>
+                                <span className="text-[14.5px] font-semibold tracking-[-0.01em] text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/80 underline-offset-4 leading-[1.36] break-words">
+                                  {parent.title}
+                                </span>
+                              </button>
                             </div>
 
-                            <div className="inline-flex items-center gap-1.5 shrink-0 ml-auto">
-                              {hasChildren && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onSelectTask(parent.id);
-                                  }}
-                                  aria-label={`Mở chi tiết công việc ${parent.displayCode}: ${parent.title}`}
-                                  className="relative inline-flex items-center gap-1 min-h-[27px] px-2 py-0.5 rounded-md border border-task-border bg-white text-[11.5px] font-medium text-[#33465E] hover:bg-task-navy hover:text-white hover:border-task-navy focus-visible:outline-2 focus-visible:outline-lam-sang transition-colors whitespace-nowrap shrink-0 before:content-[''] before:absolute before:-inset-y-1.5 before:-inset-x-0.5"
-                                >
-                                  <PanelRightOpen
-                                    className="w-3.5 h-3.5 shrink-0"
-                                    aria-hidden="true"
-                                  />
-                                  <span>Chi tiết</span>
-                                </button>
-                              )}
+                            <div className="shrink-0 pt-0.5">
                               <StatusBadge status={parent.status} compact soft />
                             </div>
                           </div>
 
-                          {/* Desktop/Tablet Code + Stacked Title & Metadata */}
-                          <div className="sm:flex sm:items-start sm:gap-2.5 min-w-0">
-                            <span className="hidden sm:inline-flex font-mono-tabular text-[11.5px] font-semibold min-w-[28px] h-[22px] px-1.5 items-center justify-center rounded-md bg-[#EEF2F6] border border-task-border text-task-ink shrink-0 mt-[1px]">
-                              {parent.displayCode}
-                            </span>
-
-                            <div className="flex-1 min-w-0">
-                              <div className="flex items-start justify-between gap-2">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleParentPrimaryAction();
-                                  }}
-                                  aria-expanded={
-                                    hasChildren ? isExpanded : undefined
-                                  }
-                                  aria-controls={
-                                    hasChildren ? childrenRegionId : undefined
-                                  }
-                                  className="text-left flex-1 min-w-0 group focus-visible:outline-2 focus-visible:outline-lam-sang rounded-sm"
-                                >
-                                  <span className="text-[15px] font-semibold tracking-[-0.01em] text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/80 underline-offset-4 leading-[1.38] break-words transition-colors">
-                                    {parent.title}
-                                  </span>
-                                </button>
-
-                                {/* Tablet & Desktop (sm+) Independent Chi tiết Action + Tablet StatusBadge */}
-                                <div className="hidden sm:flex items-center gap-2 shrink-0">
-                                  {hasChildren && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onSelectTask(parent.id);
-                                      }}
-                                      aria-label={`Mở chi tiết công việc ${parent.displayCode}: ${parent.title}`}
-                                      className="inline-flex items-center gap-1 h-[26px] px-2 rounded-md border border-task-border bg-white text-[11.5px] font-medium text-[#475569] hover:bg-task-navy hover:text-white hover:border-task-navy focus-visible:outline-2 focus-visible:outline-lam-sang transition-colors whitespace-nowrap shrink-0"
-                                    >
-                                      <PanelRightOpen
-                                        className="w-3 h-3 shrink-0"
-                                        aria-hidden="true"
-                                      />
-                                      <span>Chi tiết</span>
-                                    </button>
+                          {/* Desktop/Tablet (sm+) Unboxed Code + Wide Dominant Title (title opens drawer, chevron toggles children) */}
+                          <div className="min-w-0">
+                            <div className="hidden sm:flex items-start justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectTask(parent.id);
+                                }}
+                                aria-label={`Mở chi tiết công việc ${parent.displayCode}: ${parent.title}`}
+                                className="text-left flex-1 min-w-0 group focus-visible:outline-2 focus-visible:outline-lam-sang rounded-sm"
+                              >
+                                <span className="font-mono-tabular text-[13.5px] font-bold text-[#9A7738] mr-1.5">
+                                  {formatUnboxedTaskCode(
+                                    parent.displayCode,
+                                    Boolean(isOrphanChildGroup)
                                   )}
-                                  <div className="lg:hidden">
-                                    <StatusBadge
-                                      status={parent.status}
-                                      compact
-                                      soft
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* Quiet Secondary Metadata Line: Category · Subtask Progress · Links · Semantic Warnings */}
-                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-5 text-task-muted">
-                                <span
-                                  title={`Hạng mục: ${parentCategoryLabel}`}
-                                  className="truncate max-w-[200px] sm:max-w-[240px]"
-                                >
-                                  {parentCategoryLabel}
                                 </span>
+                                <span className="text-[15px] font-semibold tracking-[-0.01em] text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/80 underline-offset-4 leading-[1.38] break-words transition-colors">
+                                  {parent.title}
+                                </span>
+                              </button>
+
+                              {/* Tablet (sm..md) StatusBadge */}
+                              <div className="lg:hidden shrink-0">
+                                <StatusBadge
+                                  status={parent.status}
+                                  compact
+                                  soft
+                                />
+                              </div>
+                            </div>
+
+                            {/* Secondary Metadata Line: Pastel CategoryChip · Subtask Progress · Links · Semantic Warnings */}
+                            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-5 text-task-muted">
+                              <CategoryChip
+                                categoryId={effCat.categoryId}
+                                categoryName={effCat.category}
+                                color={effCat.color}
+                              />
 
                                 {hasChildren && (
                                   <>
@@ -3094,7 +3258,6 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                 )}
                               </div>
                             </div>
-                          </div>
                         </div>
                       </div>
 
@@ -3104,7 +3267,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                           status={parent.status}
                           compact
                           soft
-                          className="min-w-[120px]"
+                          className="min-w-[108px]"
                         />
                       </div>
 
@@ -3238,39 +3401,50 @@ export const TasksView: React.FC<TasksViewProps> = ({
                             />
 
                             <div className={DESKTOP_GRID_COLS}>
-                              {/* Column 1: Indented Child Code + Subordinate Title + Quiet Metadata */}
+                              {/* Column 1: Indented Unboxed Child Code + Subordinate Title + De-duplicated Metadata */}
                               <div className="sm:pl-[44px] min-w-0">
                                 <div className="flex items-start justify-between gap-2">
-                                  <div className="flex items-start gap-2 min-w-0 flex-1">
-                                    <span className="font-mono-tabular text-[11px] font-medium min-w-[28px] h-[20px] px-1.5 inline-flex items-center justify-center rounded bg-[#F8FAFC] border border-[#E2E7EC] text-[#526071] shrink-0 mt-[1px]">
-                                      {child.displayCode}
-                                    </span>
-                                    <div className="min-w-0 flex-1">
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          onSelectTask(child.id);
-                                        }}
-                                        className="text-left w-full group focus-visible:outline-2 focus-visible:outline-lam-sang rounded-sm"
-                                      >
-                                        <span className="text-[13.75px] sm:text-[14px] font-medium text-[#24364E] group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.4] break-words transition-colors">
-                                          {child.title}
-                                        </span>
-                                      </button>
+                                  <div className="min-w-0 flex-1">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onSelectTask(child.id);
+                                      }}
+                                      aria-label={`Mở chi tiết công việc ${child.displayCode}: ${child.title}`}
+                                      className="text-left w-full group focus-visible:outline-2 focus-visible:outline-lam-sang rounded-sm"
+                                    >
+                                      <span className="font-mono-tabular text-[12px] font-medium text-task-muted mr-1.5">
+                                        {child.displayCode}
+                                      </span>
+                                      <span className="text-[13.75px] sm:text-[14px] font-medium text-[#24364E] group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.4] break-words transition-colors">
+                                        {child.title}
+                                      </span>
+                                    </button>
 
-                                      {hasChildMetaRow && (
-                                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-5 text-task-muted">
-                                          {hasDistinctChildCategory && (
+                                    {hasChildMetaRow && (
+                                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-5 text-task-muted">
+                                        {hasDistinctChildCategory && (
+                                          <CategoryChip
+                                            categoryId={effChildCat.categoryId}
+                                            categoryName={effChildCat.category}
+                                            color={effChildCat.color}
+                                          />
+                                        )}
+                                        {hasDistinctChildCategory &&
+                                          childLinksNode && (
                                             <span
-                                              title={`Hạng mục: ${effChildCat.category}`}
-                                              className="truncate max-w-[180px] sm:max-w-[220px]"
+                                              className="text-[#CBD3DC] select-none"
+                                              aria-hidden="true"
                                             >
-                                              {effChildCat.category}
+                                              ·
                                             </span>
                                           )}
-                                          {hasDistinctChildCategory &&
-                                            childLinksNode && (
+                                        {childLinksNode}
+                                        {childFreshnessNode && (
+                                          <>
+                                            {(hasDistinctChildCategory ||
+                                              childLinksNode) && (
                                               <span
                                                 className="text-[#CBD3DC] select-none"
                                                 aria-hidden="true"
@@ -3278,43 +3452,30 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                                 ·
                                               </span>
                                             )}
-                                          {childLinksNode}
-                                          {childFreshnessNode && (
-                                            <>
-                                              {(hasDistinctChildCategory ||
-                                                childLinksNode) && (
-                                                <span
-                                                  className="text-[#CBD3DC] select-none"
-                                                  aria-hidden="true"
-                                                >
-                                                  ·
-                                                </span>
-                                              )}
-                                              {childFreshnessNode}
-                                            </>
-                                          )}
-                                          <ReviewBadge task={child} />
-                                          {child.archivedAt && (
-                                            <>
-                                              {(hasDistinctChildCategory ||
-                                                childLinksNode ||
-                                                childFreshnessNode) && (
-                                                <span
-                                                  className="text-[#CBD3DC] select-none"
-                                                  aria-hidden="true"
-                                                >
-                                                  ·
-                                                </span>
-                                              )}
-                                              <span className="inline-flex items-center gap-1 text-task-muted">
-                                                <Archive className="w-3 h-3 shrink-0" />
-                                                <span>Đã lưu trữ</span>
+                                            {childFreshnessNode}
+                                          </>
+                                        )}
+                                        <ReviewBadge task={child} />
+                                        {child.archivedAt && (
+                                          <>
+                                            {(hasDistinctChildCategory ||
+                                              childLinksNode ||
+                                              childFreshnessNode) && (
+                                              <span
+                                                className="text-[#CBD3DC] select-none"
+                                                aria-hidden="true"
+                                              >
+                                                ·
                                               </span>
-                                            </>
-                                          )}
-                                        </div>
-                                      )}
-                                    </div>
+                                            )}
+                                            <span className="inline-flex items-center gap-1 text-task-muted">
+                                              <Archive className="w-3 h-3 shrink-0" />
+                                              <span>Đã lưu trữ</span>
+                                            </span>
+                                          </>
+                                        )}
+                                      </div>
+                                    )}
                                   </div>
 
                                   {/* Mobile & Tablet (< lg) StatusBadge */}
@@ -3334,7 +3495,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                   status={child.status}
                                   compact
                                   soft
-                                  className="min-w-[120px]"
+                                  className="min-w-[108px]"
                                 />
                               </div>
 

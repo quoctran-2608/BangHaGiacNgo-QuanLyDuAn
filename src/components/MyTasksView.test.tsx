@@ -361,9 +361,9 @@ describe('UI.4 MyTasksView SSR — Action-First Layout, Grouping Cases & Preserv
       })
     );
 
-    // Flat list includes parent context for child tasks
-    assert.match(html, /Thuộc[\s\S]*\[3\][\s\S]*Xây dựng thư viện tư liệu/);
-    assert.match(html, /Thuộc[\s\S]*\[4\][\s\S]*Thống nhất quy chuẩn trình bày/);
+    // Flat list includes unboxed parent context for child tasks
+    assert.match(html, /Thuộc[\s\S]*3[\s\S]*Xây dựng thư viện tư liệu/);
+    assert.match(html, /Thuộc[\s\S]*4[\s\S]*Thống nhất quy chuẩn trình bày/);
     // Does not render grouped contextual header label
     assert.doesNotMatch(html, /Nhóm cha · chỉ để định vị/);
   });
@@ -406,4 +406,190 @@ describe('UI.4 MyTasksView SSR — Action-First Layout, Grouping Cases & Preserv
     assert.match(html, /Họp định kỳ toàn nhóm/);
     assert.match(html, /Việc nhóm chung/);
   });
+
+  it('UI.6 counts Chờ duyệt strictly on direct personal tasks, shows conditional deadline note only when 0 valid dueDates, and shows attention breakdown', () => {
+    const noDuePersonalTasks: TaskItem[] = [
+      // Contextual parent owned by B with Chờ duyệt (MUST NOT count in A's Chờ duyệt!)
+      makeTask({
+        id: 'p_ctx',
+        displayCode: '2',
+        title: 'Cha ngữ cảnh chờ duyệt',
+        status: 'Chờ duyệt',
+        assigneeUids: ['uid_b'],
+        assignees: ['Trần Thị B'],
+        dueDate: '2026-04-15', // B's dueDate must NOT affect A's personal deadline note
+      }),
+      // Direct personal task for A in Chờ duyệt (no dueDate)
+      makeTask({
+        id: 'c_mine_pending',
+        parentId: 'p_ctx',
+        displayCode: '2.1',
+        title: 'Việc của A đang chờ duyệt',
+        status: 'Chờ duyệt',
+        assigneeUids: ['uid_a'],
+        dueDate: null,
+        nextStep: null,
+      }),
+      // Collective task in Chờ duyệt (MUST NOT count in A's Chờ duyệt!)
+      makeTask({
+        id: 't_collective_pending',
+        displayCode: '8',
+        title: 'Việc chung chờ duyệt',
+        status: 'Chờ duyệt',
+        assignees: ['Nhóm'],
+        assigneeUids: [],
+        dueDate: null,
+      }),
+    ];
+
+    const htmlNoDue = renderToStaticMarkup(
+      React.createElement(MyTasksView, {
+        tasks: noDuePersonalTasks,
+        categories,
+        members,
+        currentUser: memberA,
+        onSelectTask: noopSelect,
+        onQuickUpdate: noopQuickUpdate,
+        referenceDate: REF_NOW,
+        initialQuickFilter: 'attention',
+      })
+    );
+
+    assert.match(htmlNoDue, /aria-label="Chờ duyệt: 1 công việc"/);
+    assert.match(
+      htmlNoDue,
+      /Chưa có công việc đặt hạn xử lý · Không có việc quá hạn/
+    );
+    assert.match(htmlNoDue, /Gồm[\s\S]*?1[\s\S]*?việc cần chú ý:/);
+    assert.match(htmlNoDue, /Chờ duyệt \([\s\S]*?1[\s\S]*?\)/);
+
+    // When sampleTasks (which have valid personal dueDates) render, deadline note is hidden
+    const htmlWithDue = renderToStaticMarkup(
+      React.createElement(MyTasksView, {
+        tasks: sampleTasks,
+        categories,
+        members,
+        currentUser: memberA,
+        onSelectTask: noopSelect,
+        onQuickUpdate: noopQuickUpdate,
+        referenceDate: REF_NOW,
+      })
+    );
+    assert.doesNotMatch(htmlWithDue, /Chưa có công việc đặt hạn xử lý/);
+  });
+
+  it('UI.6 compact cards hide empty Bước tiếp theo and Chưa đặt hạn placeholders while preserving real nextStep on any status and Thêm bước action', () => {
+    const compactTasks: TaskItem[] = [
+      makeTask({
+        id: 't_paused_empty',
+        displayCode: '1',
+        title: 'Việc tạm dừng không có bước tiếp theo',
+        status: 'Tạm dừng',
+        nextStep: null,
+        dueDate: null,
+      }),
+      makeTask({
+        id: 't_paused_with_step',
+        displayCode: '2',
+        title: 'Việc tạm dừng có bước tiếp theo thật',
+        status: 'Tạm dừng',
+        nextStep: 'Chờ xác nhận bản thảo trước khi tiếp tục',
+        dueDate: null,
+      }),
+      makeTask({
+        id: 't_inprogress_missing',
+        displayCode: '3',
+        title: 'Việc đang làm thiếu bước tiếp theo',
+        status: 'Đang làm',
+        nextStep: '   ',
+        dueDate: null,
+      }),
+    ];
+
+    const html = renderToStaticMarkup(
+      React.createElement(MyTasksView, {
+        tasks: compactTasks,
+        categories,
+        members,
+        currentUser: memberA,
+        onSelectTask: noopSelect,
+        onQuickUpdate: noopQuickUpdate,
+        referenceDate: REF_NOW,
+      })
+    );
+
+    // No empty placeholder rows for nextStep or dueDate
+    assert.doesNotMatch(html, /Bước tiếp theo:<\/span>\s*<span[^>]*>—<\/span>/);
+    assert.doesNotMatch(html, /Chưa đặt hạn/);
+    // Real nextStep on Tạm dừng is still displayed
+    assert.match(html, /Chờ xác nhận bản thảo trước khi tiếp tục/);
+    // Đang làm with empty nextStep still warns
+    assert.match(html, /Thiếu bước tiếp theo/);
+    // Permitted user still gets Thêm bước / Sửa bước actions
+    assert.match(html, /Thêm bước/);
+    assert.match(html, /Sửa bước/);
+  });
+
+  it('UI.6 renders synchronized pastel summary panels with mobile 1-item preview and deduplicates grouped child category', () => {
+    const richTasks: TaskItem[] = [
+      ...sampleTasks,
+      // Add a 2nd child under p4 with DIFFERENT category (Kỹ thuật) vs c41 (Nghiên cứu = same as p4)
+      makeTask({
+        id: 'c43_diff_cat',
+        parentId: 'p4',
+        displayCode: '4.3',
+        title: 'Việc con khác hạng mục',
+        categoryId: 'cat_2',
+        category: 'Kỹ thuật',
+        assigneeUids: ['uid_a'],
+        status: 'Đang làm',
+        nextStep: 'Kiểm thử API',
+        updatedAt: '2026-04-20T11:30:00Z',
+      }),
+    ];
+
+    const html = renderToStaticMarkup(
+      React.createElement(MyTasksView, {
+        tasks: richTasks,
+        categories,
+        members,
+        currentUser: memberA,
+        onSelectTask: noopSelect,
+        onQuickUpdate: noopQuickUpdate,
+        referenceDate: REF_NOW,
+      })
+    );
+
+    // Synchronized pastel headers on both panels
+    const priorityMatch = html.match(
+      /<section aria-label="Cần xử lý trước"[\s\S]*?<\/section>/
+    );
+    const recentMatch = html.match(
+      /<section aria-label="Cập nhật liên quan đến tôi trong 48 giờ"[\s\S]*?<\/section>/
+    );
+    assert.ok(priorityMatch, 'Expected PriorityTasksPanel section');
+    assert.ok(recentMatch, 'Expected RecentUpdatesPanel section');
+
+    assert.match(priorityMatch[0], /bg-\[#FFF8E5\]/);
+    assert.match(recentMatch[0], /bg-\[#EAF3FA\]/);
+    // Both panels have >= 3 items -> rows 2 and 3 use hidden sm:flex for mobile 1-item default preview
+    assert.equal((priorityMatch[0].match(/hidden sm:flex/g) ?? []).length, 2);
+    assert.equal((recentMatch[0].match(/hidden sm:flex/g) ?? []).length, 2);
+
+    // Inside grouped card p4 (Nghiên cứu):
+    // c41 (Nghiên cứu) omits CategoryChip; c43_diff_cat (Kỹ thuật) keeps CategoryChip
+    const c41Idx = html.indexOf('id="my-task-c41"');
+    const c43Idx = html.indexOf('id="my-task-c43_diff_cat"');
+    assert.ok(c41Idx > 0 && c43Idx > 0);
+    const firstSlice =
+      c41Idx < c43Idx
+        ? html.slice(c41Idx, c43Idx)
+        : html.slice(c41Idx, c41Idx + 1200);
+    assert.doesNotMatch(firstSlice, /title="Hạng mục: Nghiên cứu"/);
+    assert.match(
+      html.slice(c43Idx, c43Idx + 1400),
+      /title="Hạng mục: Kỹ thuật"/
+    );
+  });
 });
+

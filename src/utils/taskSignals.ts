@@ -640,3 +640,68 @@ export function buildFilteredTaskTree(params: {
     visibleChildCount,
   };
 }
+
+export interface AttentionBreakdown {
+  /** Deduplicated count of tasks with needsAttention === true (matches quickFilterCounts.attention) */
+  total: number;
+  overdue: number;
+  dueSoon: number;
+  pendingApproval: number;
+  missingNextStep: number;
+  dataReview: number;
+}
+
+/**
+ * Returns true iff at least one active (non-archived) task in the provided scope
+ * has a valid YYYY-MM-DD dueDate. Used to conditionally show the subtle deadline note
+ * ONLY when real data has zero tasks with due dates.
+ */
+export function hasAnyValidDueDate(
+  tasks: Array<Pick<TaskItem, 'dueDate' | 'archivedAt'>>
+): boolean {
+  for (const task of tasks) {
+    if (task.archivedAt) continue;
+    if (parseIsoDateToUtcMidnightMs(task.dueDate) !== null) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Computes deduplicated counts for "Chờ duyệt" and the reason breakdown behind "Cần chú ý".
+ * Individual reason counts may sum to more than `total` because one task can carry multiple warnings.
+ */
+export function computeAttentionBreakdown(
+  tasks: TaskItem[],
+  referenceDate: Date = new Date(),
+  signalsById?: Map<string, TaskSignals>
+): AttentionBreakdown {
+  const seen = new Set<string>();
+  const breakdown: AttentionBreakdown = {
+    total: 0,
+    overdue: 0,
+    dueSoon: 0,
+    pendingApproval: 0,
+    missingNextStep: 0,
+    dataReview: 0,
+  };
+
+  for (const task of tasks) {
+    if (seen.has(task.id)) continue;
+    seen.add(task.id);
+
+    const signals =
+      signalsById?.get(task.id) ?? evaluateTaskSignals(task, referenceDate);
+
+    if (signals.needsAttention) breakdown.total += 1;
+    if (signals.isOverdue) breakdown.overdue += 1;
+    if (signals.isDueSoon) breakdown.dueSoon += 1;
+    if (signals.isPendingApproval) breakdown.pendingApproval += 1;
+    if (signals.isMissingNextStep) breakdown.missingNextStep += 1;
+    if (signals.hasDataReviewIssue) breakdown.dataReview += 1;
+  }
+
+  return breakdown;
+}
+

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight, History, RotateCcw } from 'lucide-react';
 import type { RecentActivityItem } from '../utils/taskActivity';
+import { StatusBadge } from './StatusBadge';
 
 interface RecentUpdatesPanelProps {
   items: RecentActivityItem[];
@@ -10,9 +11,17 @@ interface RecentUpdatesPanelProps {
   onExitViewAllRecent: () => void;
   onSelectTask: (taskId: string) => void;
   defaultCollapsed?: boolean;
+  compactLayout?: boolean;
   title?: string;
   ariaLabel?: string;
   exitLabel?: string;
+}
+
+function formatUnboxedCode(displayCode: string, isChild: boolean): string {
+  if (isChild || displayCode.includes('.')) {
+    return displayCode;
+  }
+  return `${displayCode}.`;
 }
 
 export const RecentUpdatesPanel: React.FC<RecentUpdatesPanelProps> = ({
@@ -23,11 +32,14 @@ export const RecentUpdatesPanel: React.FC<RecentUpdatesPanelProps> = ({
   onExitViewAllRecent,
   onSelectTask,
   defaultCollapsed = false,
+  compactLayout = false,
   title = 'Cập nhật mới nhất',
   ariaLabel = 'Cập nhật mới nhất trong 48 giờ',
   exitLabel = 'Quay lại danh sách mặc định',
 }) => {
-  const [collapsed, setCollapsed] = useState<boolean>(defaultCollapsed);
+  const [desktopCollapsed, setDesktopCollapsed] =
+    useState<boolean>(defaultCollapsed);
+  const [mobileExpanded, setMobileExpanded] = useState<boolean>(false);
 
   // Do not render an empty box when there are no updates in the last 48 hours
   if (totalRecentCount === 0 && !isViewingAllRecent) {
@@ -37,40 +49,34 @@ export const RecentUpdatesPanel: React.FC<RecentUpdatesPanelProps> = ({
   return (
     <section
       aria-label={ariaLabel}
-      className="bg-white border border-task-border rounded-xl shadow-[0_1px_2px_rgba(20,36,59,0.04)] overflow-hidden"
+      className="bg-white border border-[#C9DFEE] rounded-xl shadow-[0_1px_2px_rgba(20,36,59,0.03)] overflow-hidden"
     >
-      {/* Compact Header */}
-      <div className="px-3.5 py-2.5 sm:px-5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Pastel Blue Header synchronized with OverviewView & PriorityTasksPanel */}
+      <div className="px-3.5 py-2 sm:px-4 sm:py-2.5 bg-[#EAF3FA] flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
           <History
-            className="w-4 h-4 text-[#1D5B9B] shrink-0"
+            className="w-3.5 h-3.5 text-[#315F86] shrink-0"
             aria-hidden="true"
           />
-          <h2 className="text-[13.5px] sm:text-[14px] font-semibold text-task-ink tracking-[-0.01em] whitespace-nowrap">
+          <h2 className="text-[13px] sm:text-[13.5px] font-bold text-[#1E3F5E] tracking-[-0.01em] whitespace-nowrap">
             {title}
           </h2>
-          <span
-            className="text-[#CBD3DC] select-none"
-            aria-hidden="true"
-          >
-            ·
-          </span>
-          <span className="text-xs text-task-muted tabular-nums whitespace-nowrap">
-            <strong className="font-mono-tabular font-semibold text-task-ink">
+          <span className="text-[11.5px] sm:text-xs text-[#466A89] tabular-nums whitespace-nowrap">
+            <strong className="font-mono-tabular font-semibold text-[#1E3F5E]">
               {totalRecentCount}
             </strong>{' '}
             việc trong 48 giờ
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {isViewingAllRecent ? (
             <button
               type="button"
               onClick={onExitViewAllRecent}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[32px] text-xs font-semibold rounded-lg bg-[#EDF4FB] border border-[#C6DCF2] text-[#1D5B9B] hover:bg-[#DFECFA] transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[30px] text-xs font-semibold rounded-lg bg-white border border-[#BBD6EC] text-[#285780] hover:bg-[#F5FAFE] transition-colors whitespace-nowrap"
             >
-              <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <RotateCcw className="w-3 h-3 shrink-0" aria-hidden="true" />
               <span>{exitLabel}</span>
             </button>
           ) : (
@@ -78,30 +84,57 @@ export const RecentUpdatesPanel: React.FC<RecentUpdatesPanelProps> = ({
               <button
                 type="button"
                 onClick={onViewAllRecent}
-                className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[32px] text-xs font-semibold rounded-lg text-[#1D5B9B] hover:bg-[#EDF4FB] transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-0.5 px-2 py-1 min-h-[30px] text-xs font-semibold rounded-lg text-[#2B5C87] hover:bg-[#DCECF8] transition-colors whitespace-nowrap"
               >
                 <span>Xem tất cả</span>
-                <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <ChevronRight
+                  className="w-3.5 h-3.5 shrink-0"
+                  aria-hidden="true"
+                />
               </button>
             )
           )}
 
+          {/* Mobile (< sm): default 1-item preview, expand up to 3 items */}
+          {items.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setMobileExpanded((v) => !v)}
+              aria-expanded={mobileExpanded}
+              aria-label={
+                mobileExpanded
+                  ? `Thu gọn danh sách ${title.toLowerCase()} về 1 mục`
+                  : `Mở rộng ${items.length} mục ${title.toLowerCase()}`
+              }
+              className="sm:hidden inline-flex items-center gap-0.5 px-2 py-1 min-h-[30px] text-xs font-medium text-[#315F86] hover:bg-[#DCECF8] rounded-lg transition-colors whitespace-nowrap"
+            >
+              <span>{mobileExpanded ? 'Thu gọn' : 'Mở rộng'}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                  mobileExpanded ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+          )}
+
+          {/* Desktop & Tablet (sm+): default up to 3 items, toggle collapse/expand */}
           {items.length > 0 && (
             <button
               type="button"
-              onClick={() => setCollapsed((v) => !v)}
-              aria-expanded={!collapsed}
+              onClick={() => setDesktopCollapsed((v) => !v)}
+              aria-expanded={!desktopCollapsed}
               aria-label={
-                collapsed
+                desktopCollapsed
                   ? `Mở rộng khu vực ${title.toLowerCase()}`
                   : `Thu gọn khu vực ${title.toLowerCase()}`
               }
-              className="inline-flex items-center gap-1 px-2 py-1 min-h-[32px] text-xs font-medium text-task-muted hover:text-task-ink hover:bg-[#F2F5F8] rounded-lg transition-colors whitespace-nowrap"
+              className="hidden sm:inline-flex items-center gap-0.5 px-2 py-1 min-h-[30px] text-xs font-medium text-[#315F86] hover:bg-[#DCECF8] rounded-lg transition-colors whitespace-nowrap"
             >
-              <span>{collapsed ? 'Mở rộng' : 'Thu gọn'}</span>
+              <span>{desktopCollapsed ? 'Mở rộng' : 'Thu gọn'}</span>
               <ChevronDown
                 className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
-                  collapsed ? '-rotate-90' : ''
+                  desktopCollapsed ? '' : 'rotate-180'
                 }`}
                 aria-hidden="true"
               />
@@ -110,76 +143,95 @@ export const RecentUpdatesPanel: React.FC<RecentUpdatesPanelProps> = ({
         </div>
       </div>
 
-      {/* Compact Summary Rows (max 3 items) */}
-      {!collapsed && items.length > 0 && (
-        <div className="border-t border-[#EEF1F5] divide-y divide-[#EEF1F5]">
-          {items.map((item) => {
-            const { task, parent, isOrphanChild, freshnessLabel, relativeTimeLabel } =
-              item;
+      {/* Compact Summary Rows: 1 item default on mobile (< sm), up to 3 items on sm+ or when expanded */}
+      {items.length > 0 && (
+        <div
+          className={`border-t border-[#D8E7F3] divide-y divide-[#EEF2F6] ${
+            desktopCollapsed ? 'sm:hidden' : ''
+          }`}
+        >
+          {items.map((item, idx) => {
+            const {
+              task,
+              parent,
+              isOrphanChild,
+              signals,
+              relativeTimeLabel,
+            } = item;
+            const isChildTask = Boolean(task.parentId);
+            const codeText = formatUnboxedCode(task.displayCode, isChildTask);
+            const mobileVisibilityClass =
+              idx >= 1 && !mobileExpanded ? 'hidden sm:flex' : 'flex';
+
             return (
               <button
                 key={task.id}
                 type="button"
                 onClick={() => onSelectTask(task.id)}
-                className="w-full text-left px-3.5 py-2.5 sm:px-5 sm:py-2.5 bg-white hover:bg-[#FAFBFD] transition-colors flex items-start justify-between gap-3 group focus-visible:outline-2 focus-visible:outline-lam-sang"
+                data-summary-row="recent"
+                className={`w-full text-left px-3.5 py-2.5 sm:px-4 sm:py-2.5 bg-white hover:bg-[#FAFBFD] transition-colors ${mobileVisibilityClass} items-center justify-between gap-3 group focus-visible:outline-2 focus-visible:outline-lam-sang`}
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-start gap-2 min-w-0">
-                    <span className="font-mono-tabular text-[11px] font-semibold px-1.5 py-[1px] rounded bg-[#F2F5F8] border border-[#E2E7EC] text-task-ink shrink-0 mt-[1px]">
-                      [{task.displayCode}]
+                  <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
+                    <span
+                      className={`font-mono-tabular shrink-0 ${
+                        isChildTask
+                          ? 'text-[11.5px] font-medium text-task-muted'
+                          : 'text-[12.5px] font-bold text-[#9A7738]'
+                      }`}
+                    >
+                      {codeText}
                     </span>
-                    <span className="text-[13.5px] sm:text-[14px] font-medium text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.38] break-words">
+                    <span className="text-[13px] sm:text-[13.5px] font-semibold text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.35] break-words">
                       {task.title}
                     </span>
+                    {/* Show "Mới" ONLY when confirmed by valid createdAt; omit redundant "Vừa cập nhật" inside this panel */}
+                    {signals.freshnessKind === 'new' && (
+                      <span className="inline-flex items-center px-1.5 py-[1px] rounded bg-[#EAF3FA] border border-[#C4DDF2] text-[#285780] text-[10.5px] font-semibold leading-[1.35] whitespace-nowrap">
+                        Mới
+                      </span>
+                    )}
                   </div>
 
                   {parent && (
-                    <div className="text-[12px] text-task-muted leading-snug break-words">
+                    <div className="text-[11.5px] text-task-muted leading-snug break-words">
                       Thuộc{' '}
-                      <span className="font-mono-tabular font-medium text-[#33465E]">
-                        [{parent.displayCode}]
+                      <span className="font-mono-tabular font-medium text-[#475569]">
+                        {parent.displayCode}
+                      </span>{' '}
+                      <span className="text-[#CBD3DC]" aria-hidden="true">
+                        ·
                       </span>{' '}
                       <span>{parent.title}</span>
                     </div>
                   )}
 
                   {!parent && isOrphanChild && (
-                    <div className="text-[12px] text-task-muted leading-snug">
+                    <div className="text-[11.5px] text-task-muted leading-snug">
                       Thuộc nhóm cha không khả dụng
                     </div>
                   )}
-
-                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] leading-5 text-task-muted">
-                    {task.status && (
-                      <>
-                        <span className="font-medium text-[#33465E]">
-                          {task.status}
-                        </span>
-                        <span
-                          className="text-[#CBD3DC] select-none"
-                          aria-hidden="true"
-                        >
-                          ·
-                        </span>
-                      </>
-                    )}
-                    <span className="font-medium text-[#1D5B9B]">
-                      {freshnessLabel}
-                    </span>
-                    <span
-                      className="text-[#CBD3DC] select-none"
-                      aria-hidden="true"
-                    >
-                      ·
-                    </span>
-                    <span className="tabular-nums">{relativeTimeLabel}</span>
-                  </div>
                 </div>
 
-                <ChevronRight
-                  className="w-4 h-4 text-[#9AA5B4] group-hover:text-task-navy shrink-0 mt-1 transition-colors"
-                  aria-hidden="true"
-                />
+                {/* Right-aligned StatusBadge + relative time + quiet chevron */}
+                <div className="flex items-center gap-2 shrink-0">
+                  <div
+                    className={`flex flex-col items-end gap-0.5 ${
+                      compactLayout
+                        ? ''
+                        : 'md:flex-row md:items-center md:gap-2.5'
+                    }`}
+                  >
+                    <StatusBadge status={task.status} compact soft />
+                    <span className="text-[11px] sm:text-[11.5px] text-task-muted tabular-nums whitespace-nowrap">
+                      {relativeTimeLabel}
+                    </span>
+                  </div>
+                  <ChevronRight
+                    className="w-3.5 h-3.5 text-[#9AA5B4] group-hover:text-task-navy shrink-0 transition-colors"
+                    aria-hidden="true"
+                  />
+                </div>
               </button>
             );
           })}

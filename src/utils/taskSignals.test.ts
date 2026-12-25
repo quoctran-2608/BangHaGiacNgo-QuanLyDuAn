@@ -4,9 +4,11 @@ import type { TaskItem } from '../types/project.js';
 import { getTaskDataReviewSummary } from './taskHelpers.js';
 import {
   buildFilteredTaskTree,
+  computeAttentionBreakdown,
   computeTaskQuickFilterCounts,
   evaluateTaskDeadline,
   evaluateTaskSignals,
+  hasAnyValidDueDate,
   isTaskMissingNextStep,
   isTaskNew,
   isTaskRecentlyUpdated,
@@ -408,3 +410,70 @@ test('summarizeChildGroupSignals summarizes real child counts in priority order 
   assert.equal(summary.visibleSignals[0].label, '1 con quá hạn');
   assert.equal(summary.visibleSignals[1].label, '1 con sắp hạn');
 });
+
+test('UI.6 hasAnyValidDueDate: false when empty/invalid/archived-only, true when >= 1 active task has valid ISO dueDate', () => {
+  assert.equal(hasAnyValidDueDate([]), false);
+  assert.equal(
+    hasAnyValidDueDate([
+      makeTask({ id: 'a', dueDate: null }),
+      makeTask({ id: 'b', dueDate: '   ' }),
+      makeTask({ id: 'c', dueDate: '2026-02-30' }), // impossible calendar date
+      makeTask({
+        id: 'd',
+        dueDate: '2026-12-30',
+        archivedAt: '2026-12-20T00:00:00.000Z', // archived excluded
+      }),
+    ]),
+    false
+  );
+  assert.equal(
+    hasAnyValidDueDate([
+      makeTask({ id: 'a', dueDate: null }),
+      makeTask({ id: 'e', dueDate: '2026-12-30', status: 'Hoàn thành' }),
+    ]),
+    true
+  );
+});
+
+test('UI.6 computeAttentionBreakdown: deduplicates total while counting overlapping attention reasons accurately', () => {
+  const multi = makeTask({
+    id: 'multi',
+    status: 'Đang làm',
+    dueDate: '2026-12-20', // overdue
+    nextStep: '', // missingNextStep
+    reviewFlags: ['missing_hyperlink_url'], // dataReview
+  });
+  const pending = makeTask({
+    id: 'pending',
+    status: 'Chờ duyệt',
+    dueDate: '2026-12-26', // dueSoon + pendingApproval
+    nextStep: 'Chờ duyệt',
+  });
+  const completed = makeTask({
+    id: 'done',
+    status: 'Hoàn thành',
+    dueDate: '2026-12-01',
+    nextStep: null,
+  });
+  const archived = makeTask({
+    id: 'arch',
+    status: 'Chờ duyệt',
+    dueDate: '2026-12-01',
+    archivedAt: '2026-12-24T00:00:00.000Z',
+  });
+
+  const breakdown = computeAttentionBreakdown(
+    [multi, multi, pending, completed, archived],
+    REF_VN_MORNING
+  );
+
+  assert.deepEqual(breakdown, {
+    total: 2,
+    overdue: 1,
+    dueSoon: 1,
+    pendingApproval: 1,
+    missingNextStep: 1,
+    dataReview: 1,
+  });
+});
+
