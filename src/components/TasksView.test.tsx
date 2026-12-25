@@ -1,0 +1,263 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { TasksView } from './TasksView';
+import type { CategoryItem, ProjectMember, TaskItem } from '../types/project';
+
+const sampleMembers: ProjectMember[] = [
+  {
+    uid: 'mem_a',
+    email: 'a@example.com',
+    displayName: 'Thành viên A',
+    sheetAlias: '',
+    role: 'admin',
+    canApprove: true,
+    isActive: true,
+    createdAt: '2025-01-01T00:00:00.000Z',
+  },
+  {
+    uid: 'mem_b',
+    email: 'b@example.com',
+    displayName: 'Thành viên B',
+    sheetAlias: '',
+    role: 'member',
+    canApprove: false,
+    isActive: true,
+    createdAt: '2025-01-01T00:00:00.000Z',
+  },
+];
+
+const sampleCategories: CategoryItem[] = [
+  {
+    id: 'cat_outline',
+    name: 'Đề cương',
+    sortOrder: 1,
+    color: '#477FAE',
+    isActive: true,
+    createdAt: '2025-01-01T00:00:00.000Z',
+    updatedAt: '2025-01-01T00:00:00.000Z',
+    createdBy: 'mem_a',
+    updatedBy: 'mem_a',
+  },
+  {
+    id: 'cat_research',
+    name: 'Nghiên cứu',
+    sortOrder: 2,
+    color: '#C9A14B',
+    isActive: true,
+    createdAt: '2025-01-01T00:00:00.000Z',
+    updatedAt: '2025-01-01T00:00:00.000Z',
+    createdBy: 'mem_a',
+    updatedBy: 'mem_a',
+  },
+];
+
+const sampleTasks: TaskItem[] = [
+  {
+    id: 'tbhgn_1',
+    displayCode: '1',
+    parentId: null,
+    sortOrder: 1,
+    title: 'Đề cương tổng thể tài liệu',
+    categoryId: 'cat_outline',
+    category: 'Đề cương',
+    assignees: ['Thành viên B'],
+    assigneeUids: ['mem_b'],
+    status: 'Tạm dừng',
+    nextStep: null,
+    dueDate: null,
+    updatedAt: null,
+    updatedBy: null,
+    version: 1,
+    referenceLinks: [],
+    resultLinks: [
+      {
+        id: 'res_1',
+        label: 'Bản đề cương v1',
+        url: 'https://docs.google.com/document/d/example1',
+        type: 'result',
+      },
+    ],
+    notes: null,
+    reviewFlags: [],
+    archivedAt: null,
+    archivedBy: null,
+    isTestRecord: false,
+  },
+  {
+    id: 'tbhgn_3',
+    displayCode: '3',
+    parentId: null,
+    sortOrder: 2,
+    title: 'Xây dựng thư viện tư liệu',
+    categoryId: 'cat_research',
+    category: 'Nghiên cứu',
+    assignees: ['Thành viên B'],
+    assigneeUids: ['mem_b'],
+    status: 'Đang làm',
+    nextStep: 'Rà soát nguồn',
+    dueDate: '2026-12-30',
+    updatedAt: null,
+    updatedBy: null,
+    version: 2,
+    referenceLinks: [
+      {
+        id: 'ref_1',
+        label: 'Thư mục nguồn',
+        url: 'https://drive.google.com/drive/folders/example',
+        type: 'reference',
+      },
+    ],
+    resultLinks: [
+      {
+        id: 'res_3',
+        label: 'Danh mục nguồn tổng hợp',
+        url: 'https://docs.google.com/spreadsheets/d/example3',
+        type: 'result',
+      },
+    ],
+    notes: null,
+    reviewFlags: [],
+    archivedAt: null,
+    archivedBy: null,
+    isTestRecord: false,
+  },
+  {
+    id: 'tbhgn_3_1',
+    displayCode: '3.1',
+    parentId: 'tbhgn_3',
+    sortOrder: 1,
+    title: 'Danh mục tác giả',
+    categoryId: 'cat_research',
+    category: 'Nghiên cứu',
+    assignees: ['Thành viên A'],
+    assigneeUids: ['mem_a'],
+    status: 'Hoàn thành',
+    nextStep: 'Đối chiếu danh mục',
+    dueDate: '2026-12-23',
+    updatedAt: null,
+    updatedBy: null,
+    version: 1,
+    referenceLinks: [],
+    resultLinks: [],
+    notes: null,
+    reviewFlags: [],
+    archivedAt: null,
+    archivedBy: null,
+    isTestRecord: false,
+  },
+  {
+    id: 'tbhgn_3_2',
+    displayCode: '3.2',
+    parentId: 'tbhgn_3',
+    sortOrder: 2,
+    title: 'Danh mục sách tham khảo',
+    categoryId: 'cat_outline',
+    category: 'Đề cương',
+    assignees: ['Thành viên A', 'Thành viên B'],
+    assigneeUids: ['mem_a', 'mem_b'],
+    status: 'Chờ duyệt',
+    nextStep: 'Chờ duyệt bản nháp',
+    dueDate: '2026-12-27',
+    updatedAt: null,
+    updatedBy: null,
+    version: 1,
+    referenceLinks: [],
+    resultLinks: [
+      {
+        id: 'res_3_2',
+        label: 'Bản nháp sách tham khảo',
+        url: 'https://docs.google.com/document/d/example32',
+        type: 'result',
+      },
+    ],
+    notes: null,
+    reviewFlags: ['missing_hyperlink_url'],
+    archivedAt: null,
+    archivedBy: null,
+    isTestRecord: false,
+  },
+];
+
+function renderTasksView(): string {
+  return renderToStaticMarkup(
+    React.createElement(TasksView, {
+      tasks: sampleTasks,
+      categories: sampleCategories,
+      members: sampleMembers,
+      currentUser: sampleMembers[0],
+      onSelectTask: () => {},
+      onOpenNewTask: () => {},
+      onNavigateToDocuments: () => {},
+    })
+  );
+}
+
+test('UI.1 Visual Foundation: standardizes pure white surfaces and neutral borders for leaf parents, group parents, and children', () => {
+  const html = renderTasksView();
+
+  // Both leaf parent (tbhgn_1) and expanded group parent (tbhgn_3) use unified white surface cards
+  assert.match(html, /id="task-group-tbhgn_1"[^>]*bg-white/);
+  assert.match(html, /id="task-group-tbhgn_3"[^>]*bg-white/);
+
+  // Expanded child region uses pure bg-white (no warm-tinted #FAF8F3 or #FAF9F6 surface mismatch)
+  assert.match(html, /id="task-children-tbhgn_3"[^>]*bg-white/);
+  assert.doesNotMatch(html, /bg-\[#FAF9F6\]/);
+  assert.doesNotMatch(html, /bg-\[#FAF8F3\]/);
+
+  // No category-colored top gradient stripe across cards
+  assert.doesNotMatch(html, /linear-gradient\(90deg/);
+
+  // Neutral border & consistent rounded-xl tokens
+  assert.match(html, /border-task-border/);
+  assert.match(html, /rounded-xl/);
+});
+
+test('UI.1 Parent-Child Hierarchy: renders chevron, tree connectors, indentation, progress summary, and independent Chi tiết button', () => {
+  const html = renderTasksView();
+
+  // Expanded parent exposes chevron controls and independent detail button
+  assert.match(html, /aria-controls="task-children-tbhgn_3"/);
+  assert.match(html, /aria-expanded="true"/);
+  assert.match(
+    html,
+    /aria-label="Mở chi tiết công việc 3: Xây dựng thư viện tư liệu"/
+  );
+  assert.match(html, /Chi tiết/);
+
+  // Compact subtask progress without altering parent business status (parent remains Đang làm with 1/2 done)
+  assert.match(html, /1\/2/);
+  assert.match(html, /việc con xong/);
+  assert.match(html, /Đang làm/);
+
+  // Tree connector rails & child indentation present inside expanded group
+  assert.match(html, /left-\[33px\]/);
+  assert.match(html, /sm:pl-\[44px\]/);
+  assert.match(html, /Danh mục tác giả/);
+  assert.match(html, /Danh mục sách tham khảo/);
+});
+
+test('UI.1 Information Hierarchy: preserves categories, links, review warning, search/filter bar, and desktop column headers cleanly', () => {
+  const html = renderTasksView();
+
+  // Desktop 5-column aligned header labels
+  assert.match(html, /Công việc &amp; Hạng mục/);
+  assert.match(html, /Trạng thái/);
+  assert.match(html, /Phụ trách/);
+  assert.match(html, /Bước tiếp theo/);
+  assert.match(html, /Hạn xử lý/);
+
+  // Quiet inline category text, reference/result links, and semantic ReviewBadge preserved
+  assert.match(html, /title="Hạng mục: Đề cương"/);
+  assert.match(html, /title="Hạng mục: Nghiên cứu"/);
+  assert.match(html, /1 tham khảo/);
+  assert.match(html, /1 kết quả/);
+  assert.match(html, /Cần rà soát dữ liệu/);
+
+  // Core existing controls intact
+  assert.match(html, /Thêm đầu việc/);
+  assert.match(html, /Tài liệu dự án/);
+  assert.match(html, /Thu gọn việc con/);
+  assert.match(html, /Xem việc đã lưu trữ/);
+});

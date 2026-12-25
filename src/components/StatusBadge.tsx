@@ -50,11 +50,11 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
     ? {
         backgroundColor: isUnsetWarning
           ? '#FFF8E7'
-          : `color-mix(in srgb, ${meta.bg} 78%, #FFFDFC)`,
+          : `color-mix(in srgb, ${meta.bg} 52%, #FFFFFF)`,
         color: meta.text,
         borderColor: isUnsetWarning
           ? '#D9A84E'
-          : `color-mix(in srgb, ${meta.border} 65%, transparent)`,
+          : `color-mix(in srgb, ${meta.border} 58%, transparent)`,
       }
     : {
         backgroundColor: meta.bg,
