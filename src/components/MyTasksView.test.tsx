@@ -1,0 +1,407 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MyTasksView } from './MyTasksView.js';
+import type { CategoryItem, ProjectMember, TaskItem } from '../types/project.js';
+
+const REF_NOW = new Date('2026-04-20T12:00:00Z');
+
+const categories: CategoryItem[] = [
+  {
+    id: 'cat_1',
+    name: 'Nghiên cứu',
+    color: '#477FAE',
+    sortOrder: 1,
+    isActive: true,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    createdBy: 'uid_admin',
+    updatedBy: 'uid_admin',
+  },
+  {
+    id: 'cat_2',
+    name: 'Kỹ thuật',
+    color: '#2F8B7C',
+    sortOrder: 2,
+    isActive: true,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    createdBy: 'uid_admin',
+    updatedBy: 'uid_admin',
+  },
+];
+
+const memberA: ProjectMember = {
+  uid: 'uid_a',
+  email: 'a@example.com',
+  displayName: 'Nguyễn Văn A',
+  role: 'member',
+  canApprove: false,
+  isActive: true,
+  sheetAlias: 'Nguyễn Văn A',
+  createdAt: '2026-01-01T00:00:00Z',
+};
+
+const memberB: ProjectMember = {
+  uid: 'uid_b',
+  email: 'b@example.com',
+  displayName: 'Trần Thị B',
+  role: 'member',
+  canApprove: false,
+  isActive: true,
+  sheetAlias: 'Trần Thị B',
+  createdAt: '2026-01-01T00:00:00Z',
+};
+
+const viewerUser: ProjectMember = {
+  uid: 'uid_v',
+  email: 'viewer@example.com',
+  displayName: 'Khách Xem',
+  role: 'viewer',
+  canApprove: false,
+  isActive: true,
+  sheetAlias: 'Khách Xem',
+  createdAt: '2026-01-01T00:00:00Z',
+};
+
+const members: ProjectMember[] = [memberA, memberB, viewerUser];
+
+function makeTask(overrides: Partial<TaskItem> = {}): TaskItem {
+  return {
+    id: overrides.id ?? 't_1',
+    displayCode: overrides.displayCode ?? '1',
+    parentId: overrides.parentId ?? null,
+    sortOrder: overrides.sortOrder ?? 100,
+    title: overrides.title ?? 'Đầu việc mẫu',
+    categoryId: overrides.categoryId ?? 'cat_1',
+    category: overrides.category ?? 'Nghiên cứu',
+    status: overrides.status !== undefined ? overrides.status : 'Đang làm',
+    assignees: overrides.assignees ?? ['Nguyễn Văn A'],
+    assigneeUids: overrides.assigneeUids ?? ['uid_a'],
+    approverUids: overrides.approverUids,
+    dueDate: overrides.dueDate ?? null,
+    nextStep:
+      overrides.nextStep !== undefined ? overrides.nextStep : 'Rà soát tài liệu',
+    notes: overrides.notes ?? '',
+    referenceLinks: overrides.referenceLinks ?? [],
+    resultLinks: overrides.resultLinks ?? [],
+    reviewFlags: overrides.reviewFlags ?? [],
+    version: overrides.version ?? 1,
+    createdAt: overrides.createdAt,
+    updatedAt: overrides.updatedAt ?? '2026-04-10T08:00:00Z',
+    updatedBy: overrides.updatedBy ?? 'uid_a',
+    archivedAt: overrides.archivedAt ?? null,
+    archivedBy: overrides.archivedBy ?? null,
+  };
+}
+
+const noopSelect = () => {};
+const noopQuickUpdate = async () => ({ ok: true });
+
+describe('UI.4 MyTasksView SSR — Action-First Layout, Grouping Cases & Preservation', () => {
+  const sampleTasks: TaskItem[] = [
+    // Case B: Parent (3) belongs to B, child (3.1) belongs to A (overdue + recently updated)
+    makeTask({
+      id: 'p3',
+      displayCode: '3',
+      title: 'Xây dựng thư viện tư liệu',
+      assigneeUids: ['uid_b'],
+      assignees: ['Trần Thị B'],
+      updatedAt: '2026-04-20T11:50:00Z', // B's update must NOT appear in A's recent updates!
+    }),
+    makeTask({
+      id: 'c31',
+      parentId: 'p3',
+      displayCode: '3.1',
+      title: 'Danh mục tác giả',
+      assigneeUids: ['uid_a'],
+      dueDate: '2026-04-18', // Overdue 2 days
+      updatedAt: '2026-04-20T10:00:00Z', // 2 hours ago
+    }),
+    makeTask({
+      id: 'c32_other',
+      parentId: 'p3',
+      displayCode: '3.2',
+      title: 'Việc của Trần Thị B trong nhóm 3',
+      assigneeUids: ['uid_b'],
+      assignees: ['Trần Thị B'],
+      dueDate: '2026-04-10',
+    }),
+
+    // Case A: Parent (4) and child (4.1) BOTH assigned to A; child (4.2) belongs to B
+    makeTask({
+      id: 'p4',
+      displayCode: '4',
+      title: 'Thống nhất quy chuẩn trình bày',
+      assigneeUids: ['uid_a', 'uid_b'],
+      assignees: ['Nguyễn Văn A', 'Trần Thị B'],
+      dueDate: '2026-04-22', // Due soon (2 days)
+    }),
+    makeTask({
+      id: 'c41',
+      parentId: 'p4',
+      displayCode: '4.1',
+      title: 'Quy cách trích dẫn nguồn',
+      assigneeUids: ['uid_a'],
+      status: 'Đang làm',
+      nextStep: null, // Missing next step
+      dueDate: '2026-04-20', // Due today
+      updatedAt: '2026-04-20T09:00:00Z',
+    }),
+    makeTask({
+      id: 'c42_other',
+      parentId: 'p4',
+      displayCode: '4.2',
+      title: 'Mẫu trình bày của B',
+      assigneeUids: ['uid_b'],
+      assignees: ['Trần Thị B'],
+      status: 'Hoàn thành',
+    }),
+
+    // Case C: Assigned parent ONLY (5), children belong to B
+    makeTask({
+      id: 'p5',
+      displayCode: '5',
+      title: 'Điều phối in ấn',
+      assigneeUids: ['uid_a'],
+      status: 'Đang làm',
+      nextStep: 'Liên hệ nhà in',
+    }),
+    makeTask({
+      id: 'c51_other',
+      parentId: 'p5',
+      displayCode: '5.1',
+      title: 'Việc con chỉ của B trong nhóm 5',
+      assigneeUids: ['uid_b'],
+      assignees: ['Trần Thị B'],
+      status: 'Hoàn thành',
+    }),
+
+    // Case E: Orphan child whose parent is missing
+    makeTask({
+      id: 'c_orphan',
+      parentId: 'missing_parent',
+      displayCode: '9.1',
+      title: 'Công việc con không có cha',
+      assigneeUids: ['uid_a'],
+      status: 'Chưa bắt đầu',
+    }),
+
+    // Completed personal task (must NOT enter "Cần xử lý trước")
+    makeTask({
+      id: 't_done',
+      displayCode: '6',
+      title: 'Công việc đã hoàn tất',
+      assigneeUids: ['uid_a'],
+      status: 'Hoàn thành',
+      dueDate: '2026-04-01',
+    }),
+
+    // Collective-only task (separate section, never counted in personal total)
+    makeTask({
+      id: 't_group',
+      displayCode: '8',
+      title: 'Họp định kỳ toàn nhóm',
+      assignees: ['Nhóm'],
+      assigneeUids: [],
+    }),
+  ];
+
+  it('renders compact header, action-first priority & personal recent panels, hides Mới when no createdAt, and excludes contextual/collective counts', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(MyTasksView, {
+        tasks: sampleTasks,
+        categories,
+        members,
+        currentUser: memberA,
+        onSelectTask: noopSelect,
+        onNavigateToTasks: () => {},
+        onQuickUpdate: noopQuickUpdate,
+        referenceDate: REF_NOW,
+      })
+    );
+
+    // Header shows official name and exact personal count = 6 (c31, p4, c41, p5, c_orphan, t_done)
+    assert.match(html, /Việc của tôi/);
+    assert.match(html, /Nguyễn Văn A/);
+    assert.match(html, /Hiển thị[\s\S]*6\/6[\s\S]*việc của tôi/);
+    assert.match(html, /Danh sách công việc/);
+
+    // Quick filter "Mới" is hidden when no personal task has createdAt
+    assert.match(html, /Tất cả việc của tôi/);
+    assert.match(html, /Vừa cập nhật/);
+    assert.doesNotMatch(html, />Mới<\/span>/);
+
+    // Action-first summary panels
+    assert.match(html, /Cần xử lý trước/);
+    assert.match(html, /Quá hạn 2 ngày/);
+    assert.match(html, /Đến hạn hôm nay/);
+    assert.match(html, /Còn 2 ngày/);
+
+    assert.match(html, /Cập nhật liên quan đến tôi/);
+    // Never uses misleading inferred labels
+    assert.doesNotMatch(html, /Vừa được giao cho bạn/);
+    assert.doesNotMatch(html, /Vừa hoàn thành/);
+    assert.doesNotMatch(html, /Chưa đọc/);
+
+    // Case B contextual parent shows positioning metadata, never other member's child
+    assert.match(html, /Nhóm cha · chỉ để định vị/);
+    assert.match(html, /1 việc của tôi/);
+    assert.doesNotMatch(html, /Việc của Trần Thị B trong nhóm 3/);
+
+    // Case C shows 0 personal children vs team total, never other member's child
+    assert.match(html, /0 việc con của tôi · 1\/1 việc con toàn nhóm/);
+    assert.doesNotMatch(html, /Việc con chỉ của B trong nhóm 5/);
+
+    // Case E orphan child shows fallback parent notice
+    assert.match(html, /Thuộc nhóm cha không khả dụng/);
+
+    // Collective section preserved separately with count (1)
+    assert.match(html, /Việc chung của nhóm/);
+    assert.doesNotMatch(html, /Họp định kỳ toàn nhóm/); // Collapsed by default
+  });
+
+  it('shows Mới quick filter when at least one personal task has valid createdAt', () => {
+    const tasksWithCreatedAt = [
+      makeTask({
+        id: 't_new',
+        displayCode: '1',
+        title: 'Việc mới tạo',
+        assigneeUids: ['uid_a'],
+        createdAt: '2026-04-20T10:00:00Z',
+        updatedAt: '2026-04-20T10:00:00Z',
+      }),
+    ];
+
+    const html = renderToStaticMarkup(
+      React.createElement(MyTasksView, {
+        tasks: tasksWithCreatedAt,
+        categories,
+        members,
+        currentUser: memberA,
+        onSelectTask: noopSelect,
+        onQuickUpdate: noopQuickUpdate,
+        referenceDate: REF_NOW,
+      })
+    );
+
+    assert.match(html, />Mới<\/span>/);
+  });
+
+  it('never renders quick edit buttons on contextual parent headers (Case B)', () => {
+    const onlyCaseB = [
+      makeTask({
+        id: 'p3',
+        displayCode: '3',
+        title: 'Cha ngữ cảnh',
+        assigneeUids: ['uid_b'],
+        assignees: ['Trần Thị B'],
+      }),
+      makeTask({
+        id: 'c31',
+        parentId: 'p3',
+        displayCode: '3.1',
+        title: 'Con của A',
+        assigneeUids: ['uid_a'],
+      }),
+    ];
+
+    const html = renderToStaticMarkup(
+      React.createElement(MyTasksView, {
+        tasks: onlyCaseB,
+        categories,
+        members,
+        currentUser: memberA,
+        onSelectTask: noopSelect,
+        onQuickUpdate: noopQuickUpdate,
+        referenceDate: REF_NOW,
+      })
+    );
+
+    // Quick status trigger exists ONLY for 3.1, NEVER for contextual parent 3
+    assert.match(html, /Đổi trạng thái công việc 3\.1/);
+    assert.doesNotMatch(html, /Đổi trạng thái công việc 3:/);
+  });
+
+  it('renders Smart Collapsed Group summary strictly for personal children when groups are collapsed', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(MyTasksView, {
+        tasks: sampleTasks,
+        categories,
+        members,
+        currentUser: memberA,
+        onSelectTask: noopSelect,
+        onQuickUpdate: noopQuickUpdate,
+        referenceDate: REF_NOW,
+        initialCollapsedGroups: true,
+      })
+    );
+
+    // Collapsed summary displays personal child counts & overdue/recency signals
+    assert.match(html, /1 việc con của tôi/);
+    assert.match(html, /1 quá hạn/);
+    assert.match(html, /Cập nhật 2 giờ trước/);
+    assert.match(html, /Mở rộng tất cả/);
+  });
+
+  it('renders Flat Priority List with parent context and zero contextual parent cards', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(MyTasksView, {
+        tasks: sampleTasks,
+        categories,
+        members,
+        currentUser: memberA,
+        onSelectTask: noopSelect,
+        onQuickUpdate: noopQuickUpdate,
+        referenceDate: REF_NOW,
+        initialViewMode: 'flat',
+      })
+    );
+
+    // Flat list includes parent context for child tasks
+    assert.match(html, /Thuộc[\s\S]*\[3\][\s\S]*Xây dựng thư viện tư liệu/);
+    assert.match(html, /Thuộc[\s\S]*\[4\][\s\S]*Thống nhất quy chuẩn trình bày/);
+    // Does not render grouped contextual header label
+    assert.doesNotMatch(html, /Nhóm cha · chỉ để định vị/);
+  });
+
+  it('preserves RBAC read-only view for viewers and expands collective tasks section cleanly', () => {
+    const viewerTasks = [
+      makeTask({
+        id: 't_v',
+        displayCode: '1',
+        title: 'Việc gán cho viewer',
+        assigneeUids: ['uid_v'],
+        assignees: ['Khách Xem'],
+      }),
+      makeTask({
+        id: 't_group',
+        displayCode: '8',
+        title: 'Họp định kỳ toàn nhóm',
+        assignees: ['Nhóm'],
+        assigneeUids: [],
+      }),
+    ];
+
+    const html = renderToStaticMarkup(
+      React.createElement(MyTasksView, {
+        tasks: viewerTasks,
+        categories,
+        members,
+        currentUser: viewerUser,
+        onSelectTask: noopSelect,
+        onQuickUpdate: noopQuickUpdate,
+        referenceDate: REF_NOW,
+        initialShowGroupTasks: true,
+      })
+    );
+
+    assert.match(html, /Chỉ đọc/);
+    assert.doesNotMatch(html, /Đổi trạng thái công việc/);
+    assert.doesNotMatch(html, /Sửa bước/);
+    assert.doesNotMatch(html, /Thêm bước/);
+    assert.match(html, /Họp định kỳ toàn nhóm/);
+    assert.match(html, /Việc nhóm chung/);
+  });
+});

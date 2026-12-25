@@ -419,3 +419,221 @@ test('UI.2 Contextual Parent-Child Filtering: keeps context-only parent header, 
   assert.match(html, /Đang xem 1 trên 3 công việc/);
   assert.match(html, />1\/3</);
 });
+
+test('UI.3 createdAt graceful handling: hides Mới quick filter when no task has valid createdAt while keeping Vừa cập nhật active', () => {
+  const refNow = new Date('2026-12-25T03:00:00.000Z');
+  const noCreatedAtTasks: TaskItem[] = sampleTasks.map((t, idx) => ({
+    ...t,
+    createdAt: null,
+    updatedAt: idx === 1 ? '2026-12-25T02:50:00.000Z' : null,
+  }));
+
+  const html = renderToStaticMarkup(
+    React.createElement(TasksView, {
+      tasks: noCreatedAtTasks,
+      categories: sampleCategories,
+      members: sampleMembers,
+      currentUser: sampleMembers[0],
+      referenceDate: refNow,
+      onSelectTask: () => {},
+      onOpenNewTask: () => {},
+      onNavigateToDocuments: () => {},
+    })
+  );
+
+  // "Mới" filter is hidden when dataset has zero valid createdAt
+  assert.doesNotMatch(html, /aria-label="Mới:/);
+  // "Vừa cập nhật" and the remaining 4 filters stay active
+  assert.match(html, /aria-label="Tất cả công việc: 4 công việc"/);
+  assert.match(html, /aria-label="Vừa cập nhật: 1 công việc"/);
+  assert.match(html, /lg:grid-cols-5/);
+});
+
+test('UI.3 Recent Updates & Xem tất cả: renders top 3 updates with parent context, excludes "Vừa hoàn thành", and preserves Mới tasks in Xem tất cả', () => {
+  const refNow = new Date('2026-12-25T03:00:00.000Z');
+  const activityTasks: TaskItem[] = [
+    {
+      ...sampleTasks[0],
+      id: 'tbhgn_10',
+      displayCode: '10',
+      parentId: null,
+      title: 'Thiết kế & Phát triển App',
+      status: 'Đang làm',
+      createdAt: null,
+      updatedAt: '2026-12-24T06:00:00.000Z', // 21h ago (4th -> outside top 3)
+    },
+    {
+      ...sampleTasks[2],
+      id: 'tbhgn_10_1',
+      displayCode: '10.1',
+      parentId: 'tbhgn_10',
+      title: 'Nâng cấp thông báo âm lịch',
+      status: 'Hoàn thành',
+      createdAt: null,
+      updatedAt: '2026-12-25T02:55:00.000Z', // 5m ago (1st)
+    },
+    {
+      ...sampleTasks[3],
+      id: 'tbhgn_10_2',
+      displayCode: '10.2',
+      parentId: 'tbhgn_10',
+      title: 'Tạo đầu việc mới trong 48 giờ',
+      status: 'Chưa bắt đầu',
+      createdAt: '2026-12-25T02:40:00.000Z', // 20m ago (2nd, createdAt only -> Mới!)
+      updatedAt: null,
+      reviewFlags: [],
+    },
+    {
+      ...sampleTasks[1],
+      id: 'tbhgn_100',
+      displayCode: '100',
+      parentId: null,
+      title: 'Việc mã 100 vừa cập nhật',
+      status: 'Đang làm',
+      createdAt: null,
+      updatedAt: '2026-12-25T02:00:00.000Z', // 1h ago (3rd)
+    },
+  ];
+
+  // Default view: Recent Updates panel shows max 3 items sorted by recency (10.1 -> 10.2 -> 100)
+  const htmlDefault = renderToStaticMarkup(
+    React.createElement(TasksView, {
+      tasks: activityTasks,
+      categories: sampleCategories,
+      members: sampleMembers,
+      currentUser: sampleMembers[0],
+      referenceDate: refNow,
+      onSelectTask: () => {},
+      onOpenNewTask: () => {},
+      onNavigateToDocuments: () => {},
+    })
+  );
+
+  assert.match(htmlDefault, /Cập nhật mới nhất/);
+  assert.match(htmlDefault, /4<\/strong> việc trong 48 giờ/);
+  assert.match(htmlDefault, /Xem tất cả/);
+  // Child shows parent context & completed task never says "Vừa hoàn thành"
+  assert.match(htmlDefault, /Thuộc .*\[10\].*Thiết kế &amp; Phát triển App/);
+  assert.match(htmlDefault, /5 phút trước/);
+  assert.doesNotMatch(htmlDefault, /Vừa hoàn thành/);
+
+  // Recent panel section renders strictly 3 summary rows (10.1, 10.2, 100); [10] appears only as parent context
+  const panelSectionMatch = htmlDefault.match(
+    /<section aria-label="Cập nhật mới nhất trong 48 giờ"[\s\S]*?<\/section>/
+  );
+  assert.ok(panelSectionMatch, 'Expected RecentUpdatesPanel section');
+  const panelHtml = panelSectionMatch[0];
+  const recentItemButtons = panelHtml.match(/<button type="button" class="w-full text-left /g) ?? [];
+  assert.equal(recentItemButtons.length, 3);
+  assert.match(panelHtml, /\[10\.1\]/);
+  assert.match(panelHtml, /\[10\.2\]/);
+  assert.match(panelHtml, /\[100\]/);
+  assert.doesNotMatch(panelHtml, /border-\[#E2E7EC\][^>]*>\[10\]<\/span>/);
+
+  // "Xem tất cả" mode includes Mới task (10.2) AND updated tasks
+  const htmlAllRecent = renderToStaticMarkup(
+    React.createElement(TasksView, {
+      tasks: activityTasks,
+      categories: sampleCategories,
+      members: sampleMembers,
+      currentUser: sampleMembers[0],
+      referenceDate: refNow,
+      initialRecentActivityOnly: true,
+      onSelectTask: () => {},
+      onOpenNewTask: () => {},
+      onNavigateToDocuments: () => {},
+    })
+  );
+
+  assert.match(htmlAllRecent, /Quay lại danh sách mặc định/);
+  assert.match(htmlAllRecent, /Tạo đầu việc mới trong 48 giờ/);
+  assert.match(htmlAllRecent, /Nâng cấp thông báo âm lịch/);
+  assert.match(htmlAllRecent, /Đang xem 4 trên 4 công việc/);
+});
+
+test('UI.3 View Modes & Smart Collapsed Groups: Flat List keeps parent context; collapsed group shows child warnings and recency', () => {
+  const refNow = new Date('2026-12-25T03:00:00.000Z');
+  const groupTasks: TaskItem[] = [
+    {
+      ...sampleTasks[0],
+      id: 'tbhgn_7',
+      displayCode: '7',
+      parentId: null,
+      title: 'Nhóm thu gọn mặc định',
+      status: 'Đang làm',
+      nextStep: 'Theo dõi việc con',
+      dueDate: '2027-01-20',
+      createdAt: null,
+      updatedAt: null,
+    },
+    {
+      ...sampleTasks[3],
+      id: 'tbhgn_7_1',
+      displayCode: '7.1',
+      parentId: 'tbhgn_7',
+      title: 'Việc con quá hạn trong nhóm thu gọn',
+      status: 'Đang làm',
+      nextStep: 'Xử lý gấp',
+      dueDate: '2026-12-22', // Quá hạn 3 ngày
+      createdAt: null,
+      updatedAt: '2026-12-25T02:50:00.000Z', // 10 phút trước
+      reviewFlags: [],
+    },
+    {
+      ...sampleTasks[2],
+      id: 'tbhgn_7_2',
+      displayCode: '7.2',
+      parentId: 'tbhgn_7',
+      title: 'Việc con đã xong',
+      status: 'Hoàn thành',
+      nextStep: null,
+      dueDate: '2026-12-20',
+      createdAt: null,
+      updatedAt: null,
+    },
+  ];
+
+  // Grouped view: tbhgn_7 is collapsed by default -> displays child overdue count & recency without zero badges
+  const htmlGrouped = renderToStaticMarkup(
+    React.createElement(TasksView, {
+      tasks: groupTasks,
+      categories: sampleCategories,
+      members: sampleMembers,
+      currentUser: sampleMembers[0],
+      referenceDate: refNow,
+      onSelectTask: () => {},
+      onOpenNewTask: () => {},
+      onNavigateToDocuments: () => {},
+    })
+  );
+
+  assert.match(htmlGrouped, /Theo nhóm công việc/);
+  assert.match(htmlGrouped, /Danh sách ưu tiên/);
+  assert.match(htmlGrouped, /1 con quá hạn/);
+  assert.match(htmlGrouped, /Cập nhật 10 phút trước/);
+  assert.doesNotMatch(htmlGrouped, /0 con /);
+
+  // Flat List mode: renders deduplicated rows with explicit parent context for child tasks
+  const htmlFlat = renderToStaticMarkup(
+    React.createElement(TasksView, {
+      tasks: groupTasks,
+      categories: sampleCategories,
+      members: sampleMembers,
+      currentUser: sampleMembers[0],
+      referenceDate: refNow,
+      initialViewMode: 'flat',
+      initialSortMode: 'priority',
+      onSelectTask: () => {},
+      onOpenNewTask: () => {},
+      onNavigateToDocuments: () => {},
+    })
+  );
+
+  assert.match(htmlFlat, /aria-label="Danh sách công việc dạng phẳng"/);
+  assert.match(htmlFlat, /Thuộc .*\[7\].*Nhóm thu gọn mặc định/);
+  // Overdue child 7.1 appears BEFORE healthy parent 7 and completed child 7.2 in priority sort
+  const idx71 = htmlFlat.indexOf('id="task-flat-tbhgn_7_1"');
+  const idx7 = htmlFlat.indexOf('id="task-flat-tbhgn_7"');
+  const idx72 = htmlFlat.indexOf('id="task-flat-tbhgn_7_2"');
+  assert.ok(idx71 > 0 && idx7 > idx71 && idx72 > idx7);
+});

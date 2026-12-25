@@ -73,6 +73,9 @@ export interface ChildGroupSignalsSummary {
   updatedCount: number;
   pendingApprovalCount: number;
   dataReviewCount: number;
+  attentionCount: number;
+  latestActivityMs: number | null;
+  latestActivityRelativeTime: string | null;
   signals: ChildGroupSignalItem[];
   visibleSignals: ChildGroupSignalItem[];
   tooltipText: string;
@@ -84,6 +87,8 @@ export interface FilteredTaskGroup {
   parentMatches: boolean;
   /** True when parent is displayed strictly to preserve parent-child context for matching children */
   isContextOnlyParent: boolean;
+  /** True when a child task's parent is missing/unreadable in the current pool so it is promoted safely */
+  isOrphanChildGroup?: boolean;
   autoExpand: boolean;
 }
 
@@ -436,6 +441,10 @@ export function summarizeChildGroupSignals(
   let updatedCount = 0;
   let pendingApprovalCount = 0;
   let dataReviewCount = 0;
+  let attentionCount = 0;
+  let latestActivityMs: number | null = null;
+  let latestActivityIso: string | null = null;
+  const nowMs = referenceDate.getTime();
 
   for (const child of children) {
     const sig =
@@ -448,7 +457,34 @@ export function summarizeChildGroupSignals(
     if (getTaskDataReviewSummary(child).dataFlags.length > 0) {
       dataReviewCount += 1;
     }
+    if (sig.needsAttention) attentionCount += 1;
+
+    if (Number.isFinite(nowMs)) {
+      const updatedMs = parseValidTimestampMs(child.updatedAt);
+      const createdMs = parseValidTimestampMs(child.createdAt);
+      let candidateMs: number | null = null;
+      let candidateIso: string | null = null;
+      if (updatedMs !== null && updatedMs <= nowMs && child.updatedAt) {
+        candidateMs = updatedMs;
+        candidateIso = child.updatedAt;
+      } else if (createdMs !== null && createdMs <= nowMs && child.createdAt) {
+        candidateMs = createdMs;
+        candidateIso = child.createdAt;
+      }
+      if (
+        candidateMs !== null &&
+        candidateIso !== null &&
+        (latestActivityMs === null || candidateMs > latestActivityMs)
+      ) {
+        latestActivityMs = candidateMs;
+        latestActivityIso = candidateIso;
+      }
+    }
   }
+
+  const latestActivityRelativeTime = latestActivityIso
+    ? formatRelativeRecentTimeVi(latestActivityIso, referenceDate)
+    : null;
 
   const signals: ChildGroupSignalItem[] = [];
   if (overdueCount > 0) {
@@ -501,6 +537,9 @@ export function summarizeChildGroupSignals(
     updatedCount,
     pendingApprovalCount,
     dataReviewCount,
+    attentionCount,
+    latestActivityMs,
+    latestActivityRelativeTime,
     signals,
     visibleSignals: signals.slice(0, 2),
     tooltipText: signals.map((s) => s.label).join(' · '),
@@ -509,12 +548,13 @@ export function summarizeChildGroupSignals(
 
 /**
  * Builds the parent-child task tree while preserving parent context when only children match,
- * using actual parentId relationships (never displayCode inference), and excluding
- * context-only parent headers from matchedTaskCount.
+ * using actual parentId relationships (never displayCode inference), preserving orphan children
+ * whose parent is missing/unreadable, and excluding context-only parent headers from matchedTaskCount.
  */
 export function buildFilteredTaskTree(params: {
   parentTasks: TaskItem[];
   childrenByParent: Record<string, TaskItem[]>;
+  orphanChildren?: TaskItem[];
   hasActiveFilter: boolean;
   hasChildRestrictingFilter: boolean;
   matchesTask: (task: TaskItem) => boolean;
@@ -522,6 +562,7 @@ export function buildFilteredTaskTree(params: {
   const {
     parentTasks,
     childrenByParent,
+    orphanChildren = [],
     hasActiveFilter,
     hasChildRestrictingFilter,
     matchesTask,
@@ -576,6 +617,20 @@ export function buildFilteredTaskTree(params: {
       });
       matchedTaskCount += 1;
       visibleChildCount += displayedChildren.length;
+    }
+  }
+
+  for (const orphan of orphanChildren) {
+    if (!hasActiveFilter || matchesTask(orphan)) {
+      groups.push({
+        parent: orphan,
+        children: [],
+        parentMatches: true,
+        isContextOnlyParent: false,
+        isOrphanChildGroup: true,
+        autoExpand: false,
+      });
+      matchedTaskCount += 1;
     }
   }
 
