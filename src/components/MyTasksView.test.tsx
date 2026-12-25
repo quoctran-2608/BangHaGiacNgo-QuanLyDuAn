@@ -252,12 +252,12 @@ describe('UI.4 MyTasksView SSR — Action-First Layout, Grouping Cases & Preserv
     assert.match(html, /1 việc của tôi/);
     assert.doesNotMatch(html, /Việc của Trần Thị B trong nhóm 3/);
 
-    // Case C shows 0 personal children vs team total, never other member's child
-    assert.match(html, /0 việc con của tôi · 1\/1 việc con toàn nhóm/);
+    // Case C shows team progress cleanly without injecting other member's child
+    assert.match(html, /Tiến độ nhóm: 1\/1 hoàn thành/);
     assert.doesNotMatch(html, /Việc con chỉ của B trong nhóm 5/);
 
     // Case E orphan child shows fallback parent notice
-    assert.match(html, /Thuộc nhóm cha không khả dụng/);
+    assert.match(html, /Nhóm cha không khả dụng/);
 
     // Collective section preserved separately with count (1)
     assert.match(html, /Việc chung của nhóm/);
@@ -342,7 +342,7 @@ describe('UI.4 MyTasksView SSR — Action-First Layout, Grouping Cases & Preserv
 
     // Collapsed summary displays personal child counts & overdue/recency signals
     assert.match(html, /1 việc con của tôi/);
-    assert.match(html, /1 quá hạn/);
+    assert.match(html, /1 việc con quá hạn/);
     assert.match(html, /Cập nhật 2 giờ trước/);
     assert.match(html, /Mở rộng tất cả/);
   });
@@ -362,8 +362,8 @@ describe('UI.4 MyTasksView SSR — Action-First Layout, Grouping Cases & Preserv
     );
 
     // Flat list includes unboxed parent context for child tasks
-    assert.match(html, /Thuộc[\s\S]*3[\s\S]*Xây dựng thư viện tư liệu/);
-    assert.match(html, /Thuộc[\s\S]*4[\s\S]*Thống nhất quy chuẩn trình bày/);
+    assert.match(html, /Nhóm[\s\S]*3[\s\S]*Xây dựng thư viện tư liệu/);
+    assert.match(html, /Nhóm[\s\S]*4[\s\S]*Thống nhất quy chuẩn trình bày/);
     // Does not render grouped contextual header label
     assert.doesNotMatch(html, /Nhóm cha · chỉ để định vị/);
   });
@@ -456,10 +456,7 @@ describe('UI.4 MyTasksView SSR — Action-First Layout, Grouping Cases & Preserv
     );
 
     assert.match(htmlNoDue, /aria-label="Chờ duyệt: 1 công việc"/);
-    assert.match(
-      htmlNoDue,
-      /Chưa có công việc đặt hạn xử lý · Không có việc quá hạn/
-    );
+    assert.match(htmlNoDue, /Chưa đặt hạn cho các công việc/);
     assert.match(htmlNoDue, /Gồm[\s\S]*?1[\s\S]*?việc cần chú ý:/);
     assert.match(htmlNoDue, /Chờ duyệt \([\s\S]*?1[\s\S]*?\)/);
 
@@ -475,7 +472,7 @@ describe('UI.4 MyTasksView SSR — Action-First Layout, Grouping Cases & Preserv
         referenceDate: REF_NOW,
       })
     );
-    assert.doesNotMatch(htmlWithDue, /Chưa có công việc đặt hạn xử lý/);
+    assert.doesNotMatch(htmlWithDue, /Chưa đặt hạn cho các công việc/);
   });
 
   it('UI.6 compact cards hide empty Bước tiếp theo and Chưa đặt hạn placeholders while preserving real nextStep on any status and Thêm bước action', () => {
@@ -518,16 +515,22 @@ describe('UI.4 MyTasksView SSR — Action-First Layout, Grouping Cases & Preserv
       })
     );
 
-    // No empty placeholder rows for nextStep or dueDate
-    assert.doesNotMatch(html, /Bước tiếp theo:<\/span>\s*<span[^>]*>—<\/span>/);
-    assert.doesNotMatch(html, /Chưa đặt hạn/);
+    // No empty placeholder rows for nextStep or dueDate inside task cards
+    const cardsStart = html.indexOf('<article id="my-task-');
+    assert.ok(cardsStart > 0);
+    const cardsHtml = html.slice(cardsStart);
+    assert.doesNotMatch(
+      cardsHtml,
+      /Bước tiếp theo:<\/span>\s*<span[^>]*>—<\/span>/
+    );
+    assert.doesNotMatch(cardsHtml, /Chưa đặt hạn/);
     // Real nextStep on Tạm dừng is still displayed
-    assert.match(html, /Chờ xác nhận bản thảo trước khi tiếp tục/);
+    assert.match(cardsHtml, /Chờ xác nhận bản thảo trước khi tiếp tục/);
     // Đang làm with empty nextStep still warns
-    assert.match(html, /Thiếu bước tiếp theo/);
+    assert.match(cardsHtml, /Thiếu bước tiếp theo/);
     // Permitted user still gets Thêm bước / Sửa bước actions
-    assert.match(html, /Thêm bước/);
-    assert.match(html, /Sửa bước/);
+    assert.match(cardsHtml, /Thêm bước/);
+    assert.match(cardsHtml, /Sửa bước/);
   });
 
   it('UI.6 renders synchronized pastel summary panels with mobile 1-item preview and deduplicates grouped child category', () => {
@@ -590,6 +593,138 @@ describe('UI.4 MyTasksView SSR — Action-First Layout, Grouping Cases & Preserv
       html.slice(c43Idx, c43Idx + 1400),
       /title="Hạng mục: Kỹ thuật"/
     );
+  });
+
+  it('UI.6.1 aligns code & title without flex-wrap orphan lines, trims redundant PriorityTasksPanel StatusBadge, distinguishes all 3 child progress cases, and avoids duplicate freshness labels', () => {
+    const ui61Tasks: TaskItem[] = [
+      // All-mine parent (all 2 children belong to A -> "1/2 việc con của tôi hoàn thành")
+      makeTask({
+        id: 'p_all_mine',
+        displayCode: '10',
+        title:
+          'Đầu việc cha có tiêu đề rất dài để kiểm tra căn chỉnh mã công việc trên cùng một khối',
+        assigneeUids: ['uid_a'],
+        status: 'Đang làm',
+        nextStep: null, // Thiếu bước tiếp theo -> PriorityTasksPanel omits redundant "Đang làm" badge
+        updatedAt: '2026-04-20T10:00:00Z', // 2 giờ trước -> "Cập nhật 2 giờ trước", never "Vừa cập nhật · ..."
+      }),
+      makeTask({
+        id: 'c_all_1',
+        parentId: 'p_all_mine',
+        displayCode: '10.1',
+        title: 'Việc con thứ nhất đã xong',
+        assigneeUids: ['uid_a'],
+        status: 'Hoàn thành',
+        nextStep: null,
+        resultLinks: [
+          {
+            id: 'r1',
+            label: 'Tài liệu kết quả',
+            url: 'https://docs.google.com/document/d/ui61',
+            type: 'result',
+          },
+        ],
+      }),
+      makeTask({
+        id: 'c_all_2',
+        parentId: 'p_all_mine',
+        displayCode: '10.2',
+        title: 'Việc con thứ hai tạm dừng gọn nhẹ',
+        assigneeUids: ['uid_a'],
+        status: 'Tạm dừng',
+        nextStep: null,
+      }),
+      // Partial-mine parent (1 of 2 children belongs to A)
+      makeTask({
+        id: 'p_partial',
+        displayCode: '11',
+        title: 'Nhóm chia sẻ với đồng đội',
+        assigneeUids: ['uid_a'],
+        status: 'Đang làm',
+        nextStep: 'Phối hợp rà soát',
+        dueDate: '2026-04-18', // Overdue -> PriorityTasksPanel KEEPS StatusBadge because overdue does not imply status
+      }),
+      makeTask({
+        id: 'c_part_mine',
+        parentId: 'p_partial',
+        displayCode: '11.1',
+        title: 'Việc con của A trong nhóm chia sẻ',
+        assigneeUids: ['uid_a'],
+        status: 'Chờ duyệt', // Chờ duyệt -> PriorityTasksPanel omits redundant "Chờ duyệt" badge
+        nextStep: null,
+      }),
+      makeTask({
+        id: 'c_part_other',
+        parentId: 'p_partial',
+        displayCode: '11.2',
+        title: 'Việc con của B trong nhóm chia sẻ',
+        assigneeUids: ['uid_b'],
+        assignees: ['Trần Thị B'],
+        status: 'Hoàn thành',
+      }),
+    ];
+
+    const html = renderToStaticMarkup(
+      React.createElement(MyTasksView, {
+        tasks: ui61Tasks,
+        categories,
+        members,
+        currentUser: memberA,
+        onSelectTask: noopSelect,
+        onQuickUpdate: noopQuickUpdate,
+        referenceDate: REF_NOW,
+      })
+    );
+
+    // 1. Code + title blocks never use flex-wrap (no orphan code on separate line)
+    assert.doesNotMatch(html, /flex items-baseline gap-1\.5 (?:min-w-0 )?flex-wrap/);
+    assert.match(html, /flex items-baseline gap-2 min-w-0/);
+
+    // 2. Concise freshness copy without "Vừa cập nhật · ..." duplication
+    assert.match(html, /Cập nhật 2 giờ trước/);
+    assert.doesNotMatch(html, /Vừa cập nhật ·/);
+
+    // 3. Exact personal vs partial child progress distinction
+    assert.match(html, /1\/2 việc con của tôi hoàn thành/);
+    assert.match(
+      html,
+      /0\/1 việc con của tôi · Nhóm: 1\/2 hoàn thành/
+    );
+
+    // 4. PriorityTasksPanel hides redundant badges when implied by reason, keeps badge for overdue
+    const priorityMatch = html.match(
+      /<section aria-label="Cần xử lý trước"[\s\S]*?<\/section>/
+    );
+    assert.ok(priorityMatch, 'Expected PriorityTasksPanel section');
+    const priorityHtml = priorityMatch[0];
+    // Overdue task p_partial retains its StatusBadge ("Đang làm")
+    const overdueRowMatch = priorityHtml.match(
+      /Nhóm chia sẻ với đồng đội[\s\S]*?<\/button>/
+    );
+    assert.ok(overdueRowMatch);
+    assert.match(overdueRowMatch[0], /title="Trạng thái: Đang làm"/);
+    // Missing-next-step task p_all_mine omits redundant "Đang làm" badge
+    const missingStepRowMatch = priorityHtml.match(
+      /Đầu việc cha có tiêu đề rất dài[\s\S]*?<\/button>/
+    );
+    assert.ok(missingStepRowMatch);
+    assert.doesNotMatch(missingStepRowMatch[0], /title="Trạng thái:/);
+    // Pending-approval task c_part_mine omits redundant "Chờ duyệt" badge
+    const pendingRowMatch = priorityHtml.match(
+      /Việc con của A trong nhóm chia sẻ[\s\S]*?<\/button>/
+    );
+    assert.ok(pendingRowMatch);
+    assert.doesNotMatch(pendingRowMatch[0], /title="Trạng thái:/);
+
+    // 5. Compact task card (10.2 Tạm dừng, no nextStep) has NO dedicated border-t next-step row yet preserves all quick actions
+    const cAll2Start = html.indexOf('id="my-task-c_all_2"');
+    const cAll2End = html.indexOf('</article>', cAll2Start);
+    assert.ok(cAll2Start > 0 && cAll2End > cAll2Start);
+    const cAll2Html = html.slice(cAll2Start, cAll2End);
+    assert.doesNotMatch(cAll2Html, /border-t border-\[#F1F4F8\]/);
+    assert.match(cAll2Html, /Đổi trạng thái công việc 10\.2/);
+    assert.match(cAll2Html, /Thêm bước/);
+    assert.match(cAll2Html, /Chi tiết/);
   });
 });
 

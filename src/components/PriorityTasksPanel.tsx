@@ -166,6 +166,17 @@ export const PriorityTasksPanel: React.FC<PriorityTasksPanelProps> = ({
                 ? 'text-[#963746] font-semibold'
                 : 'text-[#80601E] font-medium';
 
+            // Omit redundant StatusBadge when the displayed reason already makes the status clear
+            const reasonImpliesStatus =
+              (task.status === 'Đang làm' &&
+                (primaryReasonLabel === 'Thiếu bước tiếp theo' ||
+                  secondaryReasonLabel === 'Thiếu bước tiếp theo')) ||
+              (task.status === 'Chờ duyệt' &&
+                (primaryReasonLabel === 'Chờ duyệt' ||
+                  primaryReasonLabel === 'Cần bạn duyệt' ||
+                  secondaryReasonLabel === 'Chờ duyệt' ||
+                  secondaryReasonLabel === 'Cần bạn duyệt'));
+
             return (
               <button
                 key={task.id}
@@ -175,7 +186,7 @@ export const PriorityTasksPanel: React.FC<PriorityTasksPanelProps> = ({
                 className={`w-full text-left px-3.5 py-2.5 sm:px-4 sm:py-2.5 bg-white hover:bg-[#FAFBFD] transition-colors ${mobileVisibilityClass} items-center justify-between gap-3 group focus-visible:outline-2 focus-visible:outline-lam-sang`}
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
+                  <div className="flex items-baseline gap-2 min-w-0">
                     <span
                       className={`font-mono-tabular shrink-0 ${
                         isChildTask
@@ -185,14 +196,17 @@ export const PriorityTasksPanel: React.FC<PriorityTasksPanelProps> = ({
                     >
                       {codeText}
                     </span>
-                    <span className="text-[13px] sm:text-[13.5px] font-semibold text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.35] break-words">
+                    <span className="min-w-0 flex-1 text-[13px] sm:text-[13.5px] font-semibold text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.38] break-words">
                       {task.title}
                     </span>
                   </div>
 
                   {parent && (
-                    <div className="text-[11.5px] text-task-muted leading-snug break-words">
-                      Thuộc{' '}
+                    <div
+                      title={`Nhóm ${parent.displayCode} · ${parent.title}`}
+                      className="text-[11.5px] text-task-muted leading-snug truncate"
+                    >
+                      Nhóm{' '}
                       <span className="font-mono-tabular font-medium text-[#475569]">
                         {parent.displayCode}
                       </span>{' '}
@@ -205,7 +219,7 @@ export const PriorityTasksPanel: React.FC<PriorityTasksPanelProps> = ({
 
                   {!parent && isOrphanChild && (
                     <div className="text-[11.5px] text-task-muted leading-snug">
-                      Thuộc nhóm cha không khả dụng
+                      Nhóm cha không khả dụng
                     </div>
                   )}
 
@@ -229,9 +243,11 @@ export const PriorityTasksPanel: React.FC<PriorityTasksPanelProps> = ({
                   </div>
                 </div>
 
-                {/* Right-aligned StatusBadge + quiet chevron */}
+                {/* Right-aligned StatusBadge (only when not already implied by reason) + quiet chevron */}
                 <div className="flex items-center gap-2 shrink-0">
-                  <StatusBadge status={task.status} compact soft />
+                  {!reasonImpliesStatus && (
+                    <StatusBadge status={task.status} compact soft />
+                  )}
                   <ChevronRight
                     className="w-3.5 h-3.5 text-[#9AA5B4] group-hover:text-task-navy shrink-0 transition-colors"
                     aria-hidden="true"

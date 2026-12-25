@@ -516,7 +516,7 @@ test('UI.3 Recent Updates & Xem tất cả: renders top 3 updates with parent co
   // Child shows unboxed parent context & completed task never says "Vừa hoàn thành"
   assert.match(
     htmlDefault,
-    /Thuộc[\s\S]*?10[\s\S]*?·[\s\S]*?Thiết kế &amp; Phát triển App/
+    /Nhóm[\s\S]*?10[\s\S]*?·[\s\S]*?Thiết kế &amp; Phát triển App/
   );
   assert.match(htmlDefault, /5 phút trước/);
   assert.doesNotMatch(htmlDefault, /Vừa hoàn thành/);
@@ -613,9 +613,9 @@ test('UI.3 View Modes & Smart Collapsed Groups: Flat List keeps parent context; 
 
   assert.match(htmlGrouped, /Theo nhóm công việc/);
   assert.match(htmlGrouped, /Danh sách ưu tiên/);
-  assert.match(htmlGrouped, /1 con quá hạn/);
+  assert.match(htmlGrouped, /1 việc\s+con quá hạn/);
   assert.match(htmlGrouped, /Cập nhật 10 phút trước/);
-  assert.doesNotMatch(htmlGrouped, /0 con /);
+  assert.doesNotMatch(htmlGrouped, /0 việc con /);
 
   // Flat List mode: renders deduplicated rows with explicit parent context for child tasks
   const htmlFlat = renderToStaticMarkup(
@@ -636,7 +636,7 @@ test('UI.3 View Modes & Smart Collapsed Groups: Flat List keeps parent context; 
   assert.match(htmlFlat, /aria-label="Danh sách công việc dạng phẳng"/);
   assert.match(
     htmlFlat,
-    /Thuộc[\s\S]*?7[\s\S]*?·[\s\S]*?Nhóm thu gọn mặc định/
+    /Nhóm[\s\S]*?7[\s\S]*?·[\s\S]*?Nhóm thu gọn mặc định/
   );
   // Overdue child 7.1 appears BEFORE healthy parent 7 and completed child 7.2 in priority sort
   const idx71 = htmlFlat.indexOf('id="task-flat-tbhgn_7_1"');
@@ -665,10 +665,7 @@ test('UI.6 Quick Filter Harmony, Conditional Deadline Note & Attention Breakdown
       onNavigateToDocuments: () => {},
     })
   );
-  assert.match(
-    htmlNoDue,
-    /Chưa có công việc đặt hạn xử lý · Không có việc quá hạn/
-  );
+  assert.match(htmlNoDue, /Chưa đặt hạn cho các công việc/);
   assert.match(htmlNoDue, /aria-label="Chờ duyệt: 1 công việc"/);
 
   // >= 1 active task with valid dueDate -> conditional deadline note MUST be hidden
@@ -684,7 +681,7 @@ test('UI.6 Quick Filter Harmony, Conditional Deadline Note & Attention Breakdown
       onNavigateToDocuments: () => {},
     })
   );
-  assert.doesNotMatch(htmlWithDue, /Chưa có công việc đặt hạn xử lý/);
+  assert.doesNotMatch(htmlWithDue, /Chưa đặt hạn cho các công việc/);
 
   // Attention breakdown strip appears when quick filter is "attention"
   const htmlAttention = renderToStaticMarkup(

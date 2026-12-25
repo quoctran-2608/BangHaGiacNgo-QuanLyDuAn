@@ -172,7 +172,7 @@ export const RecentUpdatesPanel: React.FC<RecentUpdatesPanelProps> = ({
                 className={`w-full text-left px-3.5 py-2.5 sm:px-4 sm:py-2.5 bg-white hover:bg-[#FAFBFD] transition-colors ${mobileVisibilityClass} items-center justify-between gap-3 group focus-visible:outline-2 focus-visible:outline-lam-sang`}
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
+                  <div className="flex items-baseline gap-2 min-w-0">
                     <span
                       className={`font-mono-tabular shrink-0 ${
                         isChildTask
@@ -182,20 +182,23 @@ export const RecentUpdatesPanel: React.FC<RecentUpdatesPanelProps> = ({
                     >
                       {codeText}
                     </span>
-                    <span className="text-[13px] sm:text-[13.5px] font-semibold text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.35] break-words">
+                    <span className="min-w-0 flex-1 text-[13px] sm:text-[13.5px] font-semibold text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.38] break-words">
                       {task.title}
+                      {/* Show "Mới" ONLY when confirmed by valid createdAt; omit redundant "Vừa cập nhật" inside this panel */}
+                      {signals.freshnessKind === 'new' && (
+                        <span className="ml-1.5 inline-flex items-center align-middle px-1.5 py-[1px] rounded bg-[#EAF3FA] border border-[#C4DDF2] text-[#285780] text-[10.5px] font-semibold leading-[1.35] whitespace-nowrap">
+                          Mới
+                        </span>
+                      )}
                     </span>
-                    {/* Show "Mới" ONLY when confirmed by valid createdAt; omit redundant "Vừa cập nhật" inside this panel */}
-                    {signals.freshnessKind === 'new' && (
-                      <span className="inline-flex items-center px-1.5 py-[1px] rounded bg-[#EAF3FA] border border-[#C4DDF2] text-[#285780] text-[10.5px] font-semibold leading-[1.35] whitespace-nowrap">
-                        Mới
-                      </span>
-                    )}
                   </div>
 
                   {parent && (
-                    <div className="text-[11.5px] text-task-muted leading-snug break-words">
-                      Thuộc{' '}
+                    <div
+                      title={`Nhóm ${parent.displayCode} · ${parent.title}`}
+                      className="text-[11.5px] text-task-muted leading-snug truncate"
+                    >
+                      Nhóm{' '}
                       <span className="font-mono-tabular font-medium text-[#475569]">
                         {parent.displayCode}
                       </span>{' '}
@@ -208,7 +211,7 @@ export const RecentUpdatesPanel: React.FC<RecentUpdatesPanelProps> = ({
 
                   {!parent && isOrphanChild && (
                     <div className="text-[11.5px] text-task-muted leading-snug">
-                      Thuộc nhóm cha không khả dụng
+                      Nhóm cha không khả dụng
                     </div>
                   )}
                 </div>

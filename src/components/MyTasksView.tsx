@@ -882,20 +882,20 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
 
     return (
       <div
-        className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] leading-4 text-task-muted"
+        className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] leading-4 text-task-muted"
         title={myChildSignals.tooltipText || undefined}
       >
         <span className="font-medium text-[#33465E] tabular-nums">
           {children.length} việc con của tôi
           {completedMyChildrenCount > 0
-            ? ` · ${completedMyChildrenCount}/${children.length} xong`
+            ? ` · ${completedMyChildrenCount}/${children.length} hoàn thành`
             : ''}
         </span>
 
         {myChildSignals.overdueCount > 0 && (
           <span className="inline-flex items-center gap-1 font-semibold text-[#B9382C] tabular-nums">
             <span className="w-1.5 h-1.5 rounded-full bg-[#B9382C]" aria-hidden="true" />
-            <span>{myChildSignals.overdueCount} quá hạn</span>
+            <span>{myChildSignals.overdueCount} việc con quá hạn</span>
           </span>
         )}
 
@@ -903,7 +903,7 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
           myChildSignals.attentionCount > myChildSignals.overdueCount && (
             <span className="inline-flex items-center gap-1 font-medium text-[#9A5B13] tabular-nums">
               <span className="w-1.5 h-1.5 rounded-full bg-[#C98A1A]" aria-hidden="true" />
-              <span>{myChildSignals.attentionCount} cần chú ý</span>
+              <span>{myChildSignals.attentionCount} việc con cần chú ý</span>
             </span>
           )}
 
@@ -959,11 +959,11 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
                 onClick={() => onSelectTask(parent.id)}
                 className="text-left group min-w-0 flex-1 rounded focus-visible:outline-2 focus-visible:outline-lam-sang"
               >
-                <div className="flex items-baseline gap-1.5 flex-wrap">
+                <div className="flex items-baseline gap-2 min-w-0">
                   <span className="font-mono-tabular text-[13px] font-bold text-[#9A7738] shrink-0">
                     {formatUnboxedTaskCode(parent.displayCode, false)}
                   </span>
-                  <h3 className="text-[14px] sm:text-[14.5px] font-semibold text-[#33465E] group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-snug break-words">
+                  <h3 className="min-w-0 flex-1 text-[14px] sm:text-[14.5px] font-semibold text-[#33465E] group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.38] break-words">
                     {parent.title}
                   </h3>
                 </div>
@@ -975,31 +975,27 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
                 aria-label={`Xem chi tiết nhóm cha ${parent.displayCode}`}
                 className="inline-flex items-center gap-0.5 px-2 py-1 text-[11.5px] font-medium text-task-muted hover:text-task-navy hover:bg-[#F2F5F8] rounded-lg shrink-0 transition-colors"
               >
-                <span className="hidden sm:inline">Chi tiết cha</span>
+                <span className="hidden sm:inline">Chi tiết nhóm</span>
                 <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               </button>
             </div>
 
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-task-muted">
+            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-task-muted">
+              {effCat.category && (
+                <CategoryChip
+                  categoryId={effCat.categoryId}
+                  categoryName={effCat.category}
+                  color={effCat.color}
+                />
+              )}
               <span className="text-[#5A6778]">
                 {parentIsAssigned
                   ? 'Nhóm cha · ngữ cảnh lọc'
                   : 'Nhóm cha · chỉ để định vị'}
               </span>
-              <span className="text-[#CBD3DC] select-none" aria-hidden="true">
-                ·
-              </span>
               <span className="font-semibold text-task-ink tabular-nums">
                 {children.length} việc của tôi
               </span>
-              {effCat.category && (
-                <>
-                  <span className="text-[#CBD3DC] select-none" aria-hidden="true">
-                    ·
-                  </span>
-                  <span>{effCat.category}</span>
-                </>
-              )}
             </div>
 
             {!isExpanded && renderCollapsedChildSummary(group)}
@@ -1097,20 +1093,192 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
           hasOpenPopover ? 'z-20' : ''
         }`;
 
+    const needsNextStepRow =
+      isEditingNextStep || hasNonEmptyNextStep || signals.isMissingNextStep;
+
+    const childProgressInfo = (() => {
+      if (variant !== 'parent' || !group || group.totalGroupChildrenCount === 0) {
+        return null;
+      }
+      if (group.totalMyChildrenCount === 0) {
+        return {
+          text: `Tiến độ nhóm: ${group.totalGroupCompletedChildrenCount}/${group.totalGroupChildrenCount} hoàn thành`,
+          tooltip: `Bạn chưa được giao việc con nào; toàn nhóm đã hoàn thành ${group.totalGroupCompletedChildrenCount}/${group.totalGroupChildrenCount} việc con`,
+        };
+      }
+      if (
+        group.totalMyChildrenCount === group.totalGroupChildrenCount &&
+        group.children.length === group.totalMyChildrenCount
+      ) {
+        return {
+          text: `${group.completedMyChildrenCount}/${group.totalMyChildrenCount} việc con của tôi hoàn thành`,
+          tooltip: `Toàn bộ ${group.totalMyChildrenCount} việc con của nhóm đều giao cho bạn`,
+        };
+      }
+      return {
+        text: `${group.completedMyChildrenCount}/${group.children.length} việc con của tôi · Nhóm: ${group.totalGroupCompletedChildrenCount}/${group.totalGroupChildrenCount} hoàn thành`,
+        tooltip: `Bạn phụ trách ${group.totalMyChildrenCount}/${group.totalGroupChildrenCount} việc con trong nhóm này`,
+      };
+    })();
+
+    const freshnessText = (() => {
+      if (!signals.freshnessLabel) return null;
+      if (signals.isNew) {
+        return signals.freshnessRelativeTime
+          ? `Mới · ${signals.freshnessRelativeTime}`
+          : 'Mới';
+      }
+      return signals.freshnessRelativeTime
+        ? `Cập nhật ${signals.freshnessRelativeTime}`
+        : 'Vừa cập nhật';
+    })();
+
     const hasMetaLineItems =
       shouldShowCategoryChip ||
-      (variant === 'parent' && group && group.totalGroupChildrenCount > 0) ||
+      Boolean(childProgressInfo) ||
       Boolean(task.dueDate) ||
-      Boolean(signals.freshnessLabel) ||
+      Boolean(freshnessText) ||
       pendingApprovalAction ||
       (task.reviewFlags && task.reviewFlags.length > 0) ||
+      coInfo.coAssigneeNames.length > 0 ||
       (isCollective &&
         coInfo.coAssigneeNames.length === 0 &&
         coInfo.unknownUidCount === 0) ||
-      (coInfo.unknownUidCount > 0 && !directoryUnavailable) ||
-      (hasNonEmptyNextStep || signals.isMissingNextStep
-        ? coInfo.coAssigneeNames.length > 0
-        : false);
+      (coInfo.unknownUidCount > 0 && !directoryUnavailable);
+
+    const metadataItemsNode = (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-task-muted min-w-0">
+        {shouldShowCategoryChip && (
+          <CategoryChip
+            categoryId={effCat.categoryId}
+            categoryName={effCat.category}
+            color={effCat.color}
+          />
+        )}
+
+        {/* Group child progress (strictly distinguishes personal vs whole-team counts) */}
+        {childProgressInfo && (
+          <span
+            title={childProgressInfo.tooltip}
+            className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#475569] tabular-nums"
+          >
+            <FolderTree
+              className="w-3 h-3 shrink-0 text-[#7A8798]"
+              aria-hidden="true"
+            />
+            <span>{childProgressInfo.text}</span>
+          </span>
+        )}
+
+        {/* Due Date + Deadline Warning (ONLY shown when real dueDate exists — never repeats "Chưa đặt hạn") */}
+        {task.dueDate && (
+          <span
+            className={`inline-flex items-center gap-1 font-mono-tabular whitespace-nowrap ${
+              signals.isOverdue
+                ? 'text-[#963746] font-semibold'
+                : signals.isDueSoon
+                ? 'text-[#80601E] font-semibold'
+                : 'text-task-muted'
+            }`}
+          >
+            {signals.isOverdue ? (
+              <AlertTriangle
+                className="w-3.5 h-3.5 shrink-0"
+                aria-hidden="true"
+              />
+            ) : (
+              <Calendar
+                className="w-3.5 h-3.5 shrink-0"
+                aria-hidden="true"
+              />
+            )}
+            <span>
+              Hạn {formatShortDate(task.dueDate)}
+              {signals.deadline.label ? ` · ${signals.deadline.label}` : ''}
+            </span>
+          </span>
+        )}
+
+        {/* Co-assignees in one consistent metadata slot */}
+        {coInfo.coAssigneeNames.length > 0 && (
+          <span className="inline-flex items-center gap-1 text-[11.5px] text-task-muted">
+            <Users
+              className="w-3.5 h-3.5 shrink-0 text-[#7A8798]"
+              aria-hidden="true"
+            />
+            <span>Cùng làm: {coInfo.coAssigneeNames.join(', ')}</span>
+          </span>
+        )}
+
+        {isCollective &&
+          coInfo.coAssigneeNames.length === 0 &&
+          coInfo.unknownUidCount === 0 && (
+            <span className="inline-flex items-center gap-1 text-[11.5px] text-task-muted">
+              <Users
+                className="w-3.5 h-3.5 shrink-0 text-[#7A8798]"
+                aria-hidden="true"
+              />
+              <span>Chưa gán thành viên riêng</span>
+            </span>
+          )}
+
+        {/* Concise freshness time (never duplicates "Vừa cập nhật · Cập nhật ...") */}
+        {freshnessText && (
+          <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#315F86] whitespace-nowrap">
+            <History className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>{freshnessText}</span>
+          </span>
+        )}
+
+        {/* Pending approval indicator specifically for approvers */}
+        {pendingApprovalAction && (
+          <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#80601E] whitespace-nowrap">
+            <Clock3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Cần bạn duyệt</span>
+          </span>
+        )}
+
+        <ReviewBadge task={task} />
+
+        {coInfo.unknownUidCount > 0 && !directoryUnavailable && (
+          <span className="inline-flex items-center gap-1 text-[11.5px] text-[#80601E] font-medium">
+            <AlertTriangle className="w-3 h-3 shrink-0" />
+            <span>
+              {coInfo.unknownUidCount === 1
+                ? '1 tài khoản chưa đối chiếu'
+                : `${coInfo.unknownUidCount} tài khoản chưa đối chiếu`}
+            </span>
+          </span>
+        )}
+      </div>
+    );
+
+    const actionControlsNode = (
+      <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+        {renderGroupLinkTrigger(task.id, validRefLinks, 'reference')}
+        {renderGroupLinkTrigger(task.id, validResultLinks, 'result')}
+
+        {canEdit && !isEditingNextStep && (
+          <button
+            type="button"
+            onClick={() => startEditNextStep(task)}
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-task-muted hover:text-task-ink hover:bg-[#F2F5F8] rounded-lg min-h-[30px] whitespace-nowrap transition-colors"
+          >
+            <Pencil className="w-3 h-3 shrink-0" />
+            <span>{hasNonEmptyNextStep ? 'Sửa bước' : 'Thêm bước'}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => onSelectTask(task.id)}
+          className="inline-flex items-center gap-0.5 px-2 py-1 text-xs font-semibold text-[#315F86] hover:text-task-navy hover:bg-[#EAF3FA] rounded-lg min-h-[30px] whitespace-nowrap transition-colors"
+        >
+          <span>Chi tiết</span>
+          <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+        </button>
+      </div>
+    );
 
     return (
       <article key={task.id} id={`my-task-${task.id}`} className={containerClasses}>
@@ -1131,7 +1299,7 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
         )}
 
         <div className="space-y-1.5">
-          {/* Top Row: Expand chevron (if parent with children) + Unboxed Code & Title | Status Quick Action */}
+          {/* Top Row: Expand chevron (if parent with children) + Aligned Unboxed Code & Title | Status Quick Action */}
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
             <div className="flex items-start gap-2 min-w-0 flex-1">
               {hasPersonalChildren && group && (
@@ -1158,8 +1326,11 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
               <div className="min-w-0 flex-1">
                 {/* Flat / Collective parent context line */}
                 {parentForFlat && (
-                  <div className="mb-0.5 text-[11.5px] text-task-muted leading-snug break-words">
-                    Thuộc{' '}
+                  <div
+                    title={`Nhóm ${parentForFlat.displayCode} · ${parentForFlat.title}`}
+                    className="mb-0.5 text-[11.5px] text-task-muted leading-snug truncate"
+                  >
+                    Nhóm{' '}
                     <span className="font-mono-tabular font-medium text-[#475569]">
                       {parentForFlat.displayCode}
                     </span>{' '}
@@ -1172,17 +1343,17 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
 
                 {(isOrphan || isOrphanFlat) && (
                   <div className="mb-0.5 text-[11.5px] text-task-muted leading-snug">
-                    Thuộc nhóm cha không khả dụng
+                    Nhóm cha không khả dụng
                   </div>
                 )}
 
-                {/* Title + Clean Unboxed Display Code */}
+                {/* Title + Clean Unboxed Display Code (strictly aligned; wrapped lines align under title) */}
                 <button
                   type="button"
                   onClick={() => onSelectTask(task.id)}
                   className="text-left w-full group rounded focus-visible:outline-2 focus-visible:outline-lam-sang"
                 >
-                  <div className="flex items-baseline gap-1.5 flex-wrap">
+                  <div className="flex items-baseline gap-2 min-w-0">
                     <span
                       className={`font-mono-tabular shrink-0 ${
                         isChild || Boolean(task.parentId)
@@ -1196,143 +1367,25 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
                       )}
                     </span>
                     <h3
-                      className={`${
+                      className={`min-w-0 flex-1 ${
                         isChild
                           ? 'text-[13.75px] sm:text-[14px] font-medium'
                           : 'text-[14.5px] sm:text-[15px] font-semibold'
-                      } text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-snug break-words`}
+                      } text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.38] break-words`}
                     >
                       {task.title}
+                      {isCollective && (
+                        <span className="ml-2 inline-flex align-middle text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#EAF3FA] text-[#315F86] border border-[#C4DDF2] whitespace-nowrap">
+                          Việc nhóm chung
+                        </span>
+                      )}
                     </h3>
-                    {isCollective && (
-                      <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#EAF3FA] text-[#315F86] border border-[#C4DDF2] whitespace-nowrap">
-                        Việc nhóm chung
-                      </span>
-                    )}
                   </div>
                 </button>
 
-                {/* Metadata + Smart Signals Line (de-duplicated child category, no repetitive "Chưa đặt hạn") */}
-                {hasMetaLineItems && (
-                  <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-task-muted">
-                    {shouldShowCategoryChip && (
-                      <CategoryChip
-                        categoryId={effCat.categoryId}
-                        categoryName={effCat.category}
-                        color={effCat.color}
-                      />
-                    )}
-
-                    {/* Group child progress (distinguishing personal children vs total team children for Case A & C) */}
-                    {variant === 'parent' && group && group.totalGroupChildrenCount > 0 && (
-                      <span className="text-[11.5px] text-task-muted tabular-nums whitespace-nowrap">
-                        {group.totalMyChildrenCount > 0 ? (
-                          <>
-                            <strong className="font-semibold text-task-ink">
-                              {group.children.length} việc của tôi
-                            </strong>{' '}
-                            · {group.totalGroupCompletedChildrenCount}/
-                            {group.totalGroupChildrenCount} việc con xong
-                          </>
-                        ) : (
-                          <>
-                            0 việc con của tôi ·{' '}
-                            {group.totalGroupCompletedChildrenCount}/
-                            {group.totalGroupChildrenCount} việc con toàn nhóm
-                          </>
-                        )}
-                      </span>
-                    )}
-
-                    {/* Due Date + Deadline Warning (ONLY shown when real dueDate exists — never repeats "Chưa đặt hạn") */}
-                    {task.dueDate && (
-                      <span
-                        className={`inline-flex items-center gap-1 font-mono-tabular whitespace-nowrap ${
-                          signals.isOverdue
-                            ? 'text-[#963746] font-semibold'
-                            : signals.isDueSoon
-                            ? 'text-[#80601E] font-semibold'
-                            : 'text-task-muted'
-                        }`}
-                      >
-                        {signals.isOverdue ? (
-                          <AlertTriangle
-                            className="w-3.5 h-3.5 shrink-0"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Calendar
-                            className="w-3.5 h-3.5 shrink-0"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span>
-                          Hạn {formatShortDate(task.dueDate)}
-                          {signals.deadline.label
-                            ? ` · ${signals.deadline.label}`
-                            : ''}
-                        </span>
-                      </span>
-                    )}
-
-                    {/* Freshness signal (Mới / Vừa cập nhật — never called "Chưa đọc") */}
-                    {signals.freshnessLabel && (
-                      <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#315F86] whitespace-nowrap">
-                        <History className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        <span>
-                          {signals.freshnessLabel}
-                          {signals.freshnessRelativeTime
-                            ? ` · ${signals.freshnessRelativeTime}`
-                            : ''}
-                        </span>
-                      </span>
-                    )}
-
-                    {/* Pending approval indicator specifically for approvers */}
-                    {pendingApprovalAction && (
-                      <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#80601E] whitespace-nowrap">
-                        <Clock3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span>Cần bạn duyệt</span>
-                      </span>
-                    )}
-
-                    <ReviewBadge task={task} />
-
-                    {/* Co-assignees shown here when next-step row is also visible */}
-                    {(hasNonEmptyNextStep || signals.isMissingNextStep) &&
-                      coInfo.coAssigneeNames.length > 0 && (
-                        <span className="inline-flex items-center gap-1 text-[11.5px] text-task-muted">
-                          <Users
-                            className="w-3.5 h-3.5 shrink-0 text-[#7A8798]"
-                            aria-hidden="true"
-                          />
-                          <span>Cùng làm: {coInfo.coAssigneeNames.join(', ')}</span>
-                        </span>
-                      )}
-
-                    {isCollective &&
-                      coInfo.coAssigneeNames.length === 0 &&
-                      coInfo.unknownUidCount === 0 && (
-                        <span className="inline-flex items-center gap-1 text-[11.5px] text-task-muted">
-                          <Users
-                            className="w-3.5 h-3.5 shrink-0 text-[#7A8798]"
-                            aria-hidden="true"
-                          />
-                          <span>Chưa gán thành viên riêng</span>
-                        </span>
-                      )}
-
-                    {coInfo.unknownUidCount > 0 && !directoryUnavailable && (
-                      <span className="inline-flex items-center gap-1 text-[11.5px] text-[#80601E] font-medium">
-                        <AlertTriangle className="w-3 h-3 shrink-0" />
-                        <span>
-                          {coInfo.unknownUidCount === 1
-                            ? '1 tài khoản chưa đối chiếu'
-                            : `${coInfo.unknownUidCount} tài khoản chưa đối chiếu`}
-                        </span>
-                      </span>
-                    )}
-                  </div>
+                {/* Metadata row shown under title ONLY when a dedicated next-step footer row will follow */}
+                {needsNextStepRow && hasMetaLineItems && (
+                  <div className="mt-1.5">{metadataItemsNode}</div>
                 )}
 
                 {/* Smart Collapsed Group Summary when assigned parent has personal children and is collapsed */}
@@ -1518,110 +1571,86 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
             </div>
           )}
 
-          {/* Compact Footer: Next Step (ONLY when present or missing on Đang làm — NEVER empty "Bước tiếp theo: —") + Links + Quick Edit + Detail */}
-          <div className="relative pt-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            {isEditingNextStep ? (
-              <div className="flex-1 flex flex-col sm:flex-row sm:items-center gap-2">
-                <input
-                  type="text"
-                  maxLength={500}
-                  value={nextStepDraft}
-                  disabled={isSavingThisNextStep}
-                  onChange={(e) => setNextStepDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      commitNextStep(task);
-                    }
-                    if (e.key === 'Escape') cancelEditNextStep();
-                  }}
-                  placeholder="Nhập bước tiếp theo cụ thể..."
-                  autoFocus
-                  className="flex-1 min-w-0 px-3 py-1.5 text-[13px] bg-white border border-lam-sang rounded-lg text-task-ink focus:outline-none focus:ring-2 focus:ring-lam-sang/30 disabled:bg-[#F4F6F9] min-h-[36px]"
-                />
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
+          {/* Content-Driven Bottom Row: Compact inline metadata+actions when no nextStep, or dedicated Next Step bar when present/missing/editing */}
+          {needsNextStepRow ? (
+            <div className="relative pt-1.5 border-t border-[#F1F4F8] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              {isEditingNextStep ? (
+                <div className="flex-1 flex flex-col sm:flex-row sm:items-center gap-2">
+                  <input
+                    type="text"
+                    maxLength={500}
+                    value={nextStepDraft}
                     disabled={isSavingThisNextStep}
-                    onClick={() => commitNextStep(task)}
-                    className="flex-1 sm:flex-initial px-3 py-1.5 text-xs font-semibold bg-task-navy hover:bg-lam-tri-tue text-white rounded-lg inline-flex items-center justify-center gap-1.5 min-h-[36px] disabled:opacity-60 transition-colors whitespace-nowrap"
-                  >
-                    <Check className="w-3.5 h-3.5 shrink-0" />
-                    <span>{isSavingThisNextStep ? 'Đang lưu...' : 'Lưu'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSavingThisNextStep}
-                    onClick={cancelEditNextStep}
-                    className="px-3 py-1.5 text-xs font-medium text-task-muted border border-task-border rounded-lg hover:bg-[#F2F5F8] hover:text-task-ink inline-flex items-center justify-center gap-1.5 min-h-[36px] disabled:opacity-50 transition-colors whitespace-nowrap"
-                  >
-                    <X className="w-3.5 h-3.5 shrink-0" />
-                    <span>Hủy</span>
-                  </button>
+                    onChange={(e) => setNextStepDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitNextStep(task);
+                      }
+                      if (e.key === 'Escape') cancelEditNextStep();
+                    }}
+                    placeholder="Nhập bước tiếp theo cụ thể..."
+                    autoFocus
+                    className="flex-1 min-w-0 px-3 py-1.5 text-[13px] bg-white border border-lam-sang rounded-lg text-task-ink focus:outline-none focus:ring-2 focus:ring-lam-sang/30 disabled:bg-[#F4F6F9] min-h-[36px]"
+                  />
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isSavingThisNextStep}
+                      onClick={() => commitNextStep(task)}
+                      className="flex-1 sm:flex-initial px-3 py-1.5 text-xs font-semibold bg-task-navy hover:bg-lam-tri-tue text-white rounded-lg inline-flex items-center justify-center gap-1.5 min-h-[36px] disabled:opacity-60 transition-colors whitespace-nowrap"
+                    >
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isSavingThisNextStep ? 'Đang lưu...' : 'Lưu'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingThisNextStep}
+                      onClick={cancelEditNextStep}
+                      className="px-3 py-1.5 text-xs font-medium text-task-muted border border-task-border rounded-lg hover:bg-[#F2F5F8] hover:text-task-ink inline-flex items-center justify-center gap-1.5 min-h-[36px] disabled:opacity-50 transition-colors whitespace-nowrap"
+                    >
+                      <X className="w-3.5 h-3.5 shrink-0" />
+                      <span>Hủy</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ) : hasNonEmptyNextStep ? (
-              <div className="flex-1 min-w-0 flex items-start gap-1.5">
-                <ArrowRight
-                  className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#5D7A99]"
-                  aria-hidden="true"
-                />
-                <div className="min-w-0 flex-1 text-[12.5px] leading-snug flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-                  <span className="font-medium text-task-muted">
-                    Bước tiếp theo:
-                  </span>
-                  <span className="text-task-ink font-medium break-words">
-                    {task.nextStep}
-                  </span>
+              ) : hasNonEmptyNextStep ? (
+                <div className="flex-1 min-w-0 flex items-start gap-1.5">
+                  <ArrowRight
+                    className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#5D7A99]"
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1 text-[12.5px] leading-snug flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                    <span className="font-medium text-task-muted">
+                      Bước tiếp theo:
+                    </span>
+                    <span className="text-task-ink font-medium break-words">
+                      {task.nextStep}
+                    </span>
+                  </div>
                 </div>
-              </div>
-            ) : signals.isMissingNextStep ? (
-              <div className="flex-1 min-w-0 inline-flex items-center gap-1.5 text-[12px] font-medium text-[#80601E]">
-                <AlertTriangle
-                  className="w-3.5 h-3.5 shrink-0 text-[#B08A42]"
-                  aria-hidden="true"
-                />
-                <span>Thiếu bước tiếp theo</span>
-              </div>
-            ) : coInfo.coAssigneeNames.length > 0 ? (
-              <div className="flex-1 min-w-0 inline-flex items-center gap-1 text-[12px] text-task-muted">
-                <Users
-                  className="w-3.5 h-3.5 shrink-0 text-[#7A8798]"
-                  aria-hidden="true"
-                />
-                <span className="truncate">
-                  Cùng làm: {coInfo.coAssigneeNames.join(', ')}
-                </span>
-              </div>
-            ) : (
-              <div className="hidden sm:block flex-1" />
-            )}
-
-            <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
-              {renderGroupLinkTrigger(task.id, validRefLinks, 'reference')}
-              {renderGroupLinkTrigger(task.id, validResultLinks, 'result')}
-
-              {canEdit && !isEditingNextStep && (
-                <button
-                  type="button"
-                  onClick={() => startEditNextStep(task)}
-                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-task-muted hover:text-task-ink hover:bg-[#F2F5F8] rounded-lg min-h-[30px] whitespace-nowrap transition-colors"
-                >
-                  <Pencil className="w-3 h-3 shrink-0" />
-                  <span>{hasNonEmptyNextStep ? 'Sửa bước' : 'Thêm bước'}</span>
-                </button>
+              ) : (
+                <div className="flex-1 min-w-0 inline-flex items-center gap-1.5 text-[12px] font-medium text-[#80601E]">
+                  <AlertTriangle
+                    className="w-3.5 h-3.5 shrink-0 text-[#B08A42]"
+                    aria-hidden="true"
+                  />
+                  <span>Thiếu bước tiếp theo</span>
+                </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => onSelectTask(task.id)}
-                className="inline-flex items-center gap-0.5 px-2 py-1 text-xs font-semibold text-[#315F86] hover:text-task-navy hover:bg-[#EAF3FA] rounded-lg min-h-[30px] whitespace-nowrap transition-colors"
-              >
-                <span>Chi tiết</span>
-                <ChevronRight className="w-3.5 h-3.5 shrink-0" />
-              </button>
+              {actionControlsNode}
             </div>
-          </div>
+          ) : (
+            <div className="relative flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 pt-0.5">
+              {hasMetaLineItems ? (
+                <div className="min-w-0 flex-1">{metadataItemsNode}</div>
+              ) : (
+                <span className="sr-only">Thao tác công việc</span>
+              )}
+              <div className="ml-auto">{actionControlsNode}</div>
+            </div>
+          )}
         </div>
       </article>
     );
@@ -1870,7 +1899,7 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
                 className="w-3.5 h-3.5 text-[#8A94A3] shrink-0"
                 aria-hidden="true"
               />
-              <span>Chưa có công việc đặt hạn xử lý · Không có việc quá hạn</span>
+              <span>Chưa đặt hạn cho các công việc</span>
             </p>
           )}
 

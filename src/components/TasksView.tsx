@@ -1938,7 +1938,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
               className="w-3.5 h-3.5 text-[#8A94A3] shrink-0"
               aria-hidden="true"
             />
-            <span>Chưa có công việc đặt hạn xử lý · Không có việc quá hạn</span>
+            <span>Chưa đặt hạn cho các công việc</span>
           </p>
         )}
 
@@ -2622,8 +2622,11 @@ export const TasksView: React.FC<TasksViewProps> = ({
                     {/* Column 1: Parent Context (if child) + Unboxed Code + Title + Metadata */}
                     <div className="min-w-0">
                       {parentContext && (
-                        <div className="mb-1 text-[11.5px] text-task-muted leading-snug break-words">
-                          Thuộc{' '}
+                        <div
+                          title={`Nhóm ${parentContext.displayCode} · ${parentContext.title}`}
+                          className="mb-1 text-[11.5px] text-task-muted leading-snug truncate"
+                        >
+                          Nhóm{' '}
                           <span className="font-mono-tabular font-medium text-[#475569]">
                             {parentContext.displayCode}
                           </span>{' '}
@@ -2635,7 +2638,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                       )}
                       {isOrphan && (
                         <div className="mb-1 text-[11.5px] text-task-muted leading-snug">
-                          Thuộc nhóm cha không khả dụng
+                          Nhóm cha không khả dụng
                         </div>
                       )}
 
@@ -2650,7 +2653,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                             aria-label={`Mở chi tiết công việc ${task.displayCode}: ${task.title}`}
                             className="text-left w-full group focus-visible:outline-2 focus-visible:outline-lam-sang rounded-sm"
                           >
-                            <div className="flex items-baseline gap-1.5 flex-wrap">
+                            <div className="flex items-baseline gap-2 min-w-0">
                               <span
                                 className={`font-mono-tabular shrink-0 ${
                                   task.parentId
@@ -2663,7 +2666,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                   Boolean(task.parentId)
                                 )}
                               </span>
-                              <span className="text-[14.5px] font-semibold tracking-[-0.01em] text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/80 underline-offset-4 leading-[1.38] break-words transition-colors">
+                              <span className="min-w-0 flex-1 text-[14.5px] font-semibold tracking-[-0.01em] text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/80 underline-offset-4 leading-[1.38] break-words transition-colors">
                                 {task.title}
                               </span>
                             </div>
@@ -3141,7 +3144,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                       ·
                                     </span>
                                     <span className="text-[11.5px] text-task-muted">
-                                      Thuộc nhóm cha không khả dụng
+                                      Nhóm cha không khả dụng
                                     </span>
                                   </>
                                 )}
@@ -3178,8 +3181,8 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                               aria-hidden="true"
                                             />
                                             <span>
-                                              {childAttention.overdueCount} con
-                                              quá hạn
+                                              {childAttention.overdueCount} việc
+                                              con quá hạn
                                             </span>
                                           </span>
                                         </>
@@ -3194,7 +3197,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                             ·
                                           </span>
                                           <span className="font-semibold text-[#1D5B9B] whitespace-nowrap">
-                                            {childAttention.newCount} con mới
+                                            {childAttention.newCount} việc con mới
                                           </span>
                                         </>
                                       )}
@@ -3217,7 +3220,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                               />
                                               <span>
                                                 {childAttention.attentionCount}{' '}
-                                                con cần chú ý
+                                                việc con cần chú ý
                                               </span>
                                             </span>
                                           </>
