@@ -49,7 +49,7 @@ export const PriorityTasksPanel: React.FC<PriorityTasksPanelProps> = ({
       className="bg-white border border-[#EAD9A7] rounded-xl shadow-[0_1px_2px_rgba(20,36,59,0.03)] overflow-hidden"
     >
       {/* Warm Pastel Yellow Header synchronized with OverviewView & RecentUpdatesPanel */}
-      <div className="px-3.5 py-2 sm:px-4 sm:py-2.5 bg-[#FFF8E5] flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+      <div className="px-3 py-2 sm:px-4 sm:py-2.5 bg-[#FFF8E5] flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
           <Flag
             className="w-3.5 h-3.5 text-[#8A631B] shrink-0"
@@ -183,7 +183,7 @@ export const PriorityTasksPanel: React.FC<PriorityTasksPanelProps> = ({
                 type="button"
                 onClick={() => onSelectTask(task.id)}
                 data-summary-row="priority"
-                className={`w-full text-left px-3.5 py-2.5 sm:px-4 sm:py-2.5 bg-white hover:bg-[#FAFBFD] transition-colors ${mobileVisibilityClass} items-center justify-between gap-3 group focus-visible:outline-2 focus-visible:outline-lam-sang`}
+                className={`w-full text-left px-3 py-2.5 sm:px-4 sm:py-2.5 bg-white hover:bg-[#FAFBFD] transition-colors ${mobileVisibilityClass} flex-col items-stretch gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3 group focus-visible:outline-2 focus-visible:outline-lam-sang`}
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-baseline gap-2 min-w-0">
@@ -196,7 +196,7 @@ export const PriorityTasksPanel: React.FC<PriorityTasksPanelProps> = ({
                     >
                       {codeText}
                     </span>
-                    <span className="min-w-0 flex-1 text-[13px] sm:text-[13.5px] font-semibold text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.38] break-words">
+                    <span className="min-w-0 flex-1 text-[13.5px] font-semibold text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.38] break-words">
                       {task.title}
                     </span>
                   </div>
@@ -204,7 +204,7 @@ export const PriorityTasksPanel: React.FC<PriorityTasksPanelProps> = ({
                   {parent && (
                     <div
                       title={`Nhóm ${parent.displayCode} · ${parent.title}`}
-                      className="text-[11.5px] text-task-muted leading-snug truncate"
+                      className="text-[11.5px] text-task-muted leading-snug line-clamp-2 sm:line-clamp-none sm:truncate"
                     >
                       Nhóm{' '}
                       <span className="font-mono-tabular font-medium text-[#475569]">
@@ -223,28 +223,41 @@ export const PriorityTasksPanel: React.FC<PriorityTasksPanelProps> = ({
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] leading-4 text-task-muted">
-                    <span className={reasonColorClass}>
-                      {primaryReasonLabel}
-                    </span>
-                    {secondaryReasonLabel && (
-                      <>
-                        <span
-                          className="text-[#CBD3DC] select-none"
-                          aria-hidden="true"
-                        >
-                          ·
-                        </span>
-                        <span className="text-[#80601E]">
-                          {secondaryReasonLabel}
-                        </span>
-                      </>
-                    )}
+                  <div className="flex items-center justify-between gap-2 pt-0.5 sm:pt-0">
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] leading-4 text-task-muted min-w-0">
+                      <span className={reasonColorClass}>
+                        {primaryReasonLabel}
+                      </span>
+                      {secondaryReasonLabel && (
+                        <>
+                          <span
+                            className="text-[#CBD3DC] select-none"
+                            aria-hidden="true"
+                          >
+                            ·
+                          </span>
+                          <span className="text-[#80601E]">
+                            {secondaryReasonLabel}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    {/* Mobile (< sm): optional StatusBadge + chevron on Line 3 so title gets full width */}
+                    <div className="flex sm:hidden items-center gap-1.5 shrink-0">
+                      {!reasonImpliesStatus && (
+                        <StatusBadge status={task.status} compact soft />
+                      )}
+                      <ChevronRight
+                        className="w-3.5 h-3.5 text-[#9AA5B4] group-hover:text-task-navy shrink-0 transition-colors"
+                        aria-hidden="true"
+                      />
+                    </div>
                   </div>
                 </div>
 
-                {/* Right-aligned StatusBadge (only when not already implied by reason) + quiet chevron */}
-                <div className="flex items-center gap-2 shrink-0">
+                {/* Desktop & Tablet (sm+): right-aligned StatusBadge (only when not implied) + quiet chevron */}
+                <div className="hidden sm:flex items-center gap-2 shrink-0">
                   {!reasonImpliesStatus && (
                     <StatusBadge status={task.status} compact soft />
                   )}

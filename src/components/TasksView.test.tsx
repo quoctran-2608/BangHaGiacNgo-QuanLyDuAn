@@ -801,3 +801,94 @@ test('UI.6 RecentUpdatesPanel Pastel Header, Clean Row Labels & Mobile 1-Item Pr
   assert.equal(mobileHiddenRows.length, 2);
 });
 
+test('TasksView UI.6.2 Mobile-first refinement: unclipped KPIs, collapsible attention summary with scope distinction, clean 1-row search+filter bar, vertical panel rows, full-width mobile titles without mobile dividers, and quiet uncategorized label', () => {
+  const refNow = new Date('2026-12-25T03:00:00.000Z');
+  const mobileTasks: TaskItem[] = [
+    {
+      ...sampleTasks[0],
+      id: 'tbhgn_1',
+      displayCode: '1',
+      title: 'Đầu việc chưa phân hạng mục cần chú ý ở chế độ Mobile',
+      category: '',
+      categoryId: null,
+      status: 'Đang làm',
+      nextStep: null,
+      updatedAt: '2026-12-25T02:00:00.000Z',
+    },
+    {
+      ...sampleTasks[1],
+      id: 'tbhgn_3',
+      displayCode: '3',
+      title: 'Nghiên cứu lịch sử dài nhiều chữ để kiểm tra bố cục điện thoại',
+      status: 'Chờ duyệt',
+      nextStep: 'Trình Sư Phụ duyệt bản nháp',
+      updatedAt: '2026-12-25T01:30:00.000Z',
+    },
+    {
+      ...sampleTasks[2],
+      id: 'tbhgn_3_1',
+      displayCode: '3.1',
+      parentId: 'tbhgn_3',
+      title: 'Việc con có tiêu đề dài trong nhóm nghiên cứu lịch sử',
+      status: 'Đang làm',
+      nextStep: null,
+      updatedAt: '2026-12-25T02:30:00.000Z',
+    },
+  ];
+
+  // Render with attention quickFilter + additional statusFilter so attention scope distinction triggers
+  const html = renderToStaticMarkup(
+    React.createElement(TasksView, {
+      tasks: mobileTasks,
+      categories: sampleCategories,
+      members: sampleMembers,
+      currentUser: sampleMembers[0],
+      initialQuickFilter: 'attention',
+      initialStatusFilter: 'Đang làm',
+      referenceDate: refNow,
+      onSelectTask: () => {},
+      onOpenNewTask: () => {},
+      onNavigateToDocuments: () => {},
+    })
+  );
+
+  // 1. KPI strip: short mobile labels without mobile truncate + icons hidden on mobile
+  const kpiMatch = html.match(
+    /<div role="region" aria-label="Bộ lọc nhanh công việc"[\s\S]*?<\/div><\/button><\/div>/
+  );
+  assert.ok(kpiMatch, 'Expected KPI region');
+  const kpiHtml = kpiMatch[0];
+  assert.match(kpiHtml, /<span class="sm:hidden">Sắp hạn<\/span>/);
+  assert.match(kpiHtml, /<span class="sm:hidden">Cập nhật<\/span>/);
+  assert.match(kpiHtml, /leading-tight sm:truncate/);
+  assert.match(kpiHtml, /hidden sm:block w-3\.5 h-3\.5/);
+
+  // 2. Collapsible Mobile "Cần chú ý" summary with explicit scope distinction when narrowed by statusFilter
+  assert.match(html, /aria-expanded="false"[^>]*>[\s\S]*?3 việc cần chú ý toàn dự án[\s\S]*?Lý do/);
+  assert.match(html, /Đang xem 2\/3 việc theo bộ lọc/);
+
+  // 3. RecentUpdatesPanel uses vertical Mobile stack and line-clamp-2 parent context
+  const recentMatch = html.match(
+    /<section aria-label="Cập nhật mới nhất trong 48 giờ"[\s\S]*?<\/section>/
+  );
+  assert.ok(recentMatch, 'Expected RecentUpdatesPanel');
+  assert.match(recentMatch[0], /flex-col items-stretch gap-1\.5 sm:flex-row/);
+  assert.match(recentMatch[0], /line-clamp-2 sm:line-clamp-none sm:truncate/);
+
+  // 4. Clean Mobile 1-row Search + Lọc toolbar without cramped permanent "Theo nhóm" pill outside panel
+  assert.match(html, /placeholder="Tìm công việc\.\.\."/);
+  assert.doesNotMatch(html, /class="mt-2 flex items-center gap-1\.5"/);
+
+  // 5. Uncategorized task renders as quiet muted text (no bordered FolderTag chip)
+  assert.match(html, /title="Hạng mục: Chưa phân hạng mục" class="inline-flex items-center text-\[11\.5px\] font-normal text-task-muted leading-snug\s*">Chưa phân hạng mục<\/span>/);
+
+  // 6. Mobile parent & child cards put StatusBadge below title without Mobile internal border-t divider
+  assert.match(html, /lg:hidden mt-1\.5 sm:mt-2\.5 sm:pt-2 sm:border-t sm:border-\[#EEF1F5\]/);
+  assert.match(html, /hidden sm:block lg:hidden shrink-0/);
+
+  // 7. Safe-area bottom clearance & Desktop 5-column grid preserved
+  assert.match(html, /pb-\[calc\(1rem\+env\(safe-area-inset-bottom\)\)\] sm:pb-0/);
+  assert.match(html, /minmax\(0,45fr\)/);
+});
+
+

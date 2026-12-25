@@ -52,7 +52,7 @@ export const RecentUpdatesPanel: React.FC<RecentUpdatesPanelProps> = ({
       className="bg-white border border-[#C9DFEE] rounded-xl shadow-[0_1px_2px_rgba(20,36,59,0.03)] overflow-hidden"
     >
       {/* Pastel Blue Header synchronized with OverviewView & PriorityTasksPanel */}
-      <div className="px-3.5 py-2 sm:px-4 sm:py-2.5 bg-[#EAF3FA] flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+      <div className="px-3 py-2 sm:px-4 sm:py-2.5 bg-[#EAF3FA] flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
           <History
             className="w-3.5 h-3.5 text-[#315F86] shrink-0"
@@ -169,7 +169,7 @@ export const RecentUpdatesPanel: React.FC<RecentUpdatesPanelProps> = ({
                 type="button"
                 onClick={() => onSelectTask(task.id)}
                 data-summary-row="recent"
-                className={`w-full text-left px-3.5 py-2.5 sm:px-4 sm:py-2.5 bg-white hover:bg-[#FAFBFD] transition-colors ${mobileVisibilityClass} items-center justify-between gap-3 group focus-visible:outline-2 focus-visible:outline-lam-sang`}
+                className={`w-full text-left px-3 py-2.5 sm:px-4 sm:py-2.5 bg-white hover:bg-[#FAFBFD] transition-colors ${mobileVisibilityClass} flex-col items-stretch gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3 group focus-visible:outline-2 focus-visible:outline-lam-sang`}
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-baseline gap-2 min-w-0">
@@ -182,7 +182,7 @@ export const RecentUpdatesPanel: React.FC<RecentUpdatesPanelProps> = ({
                     >
                       {codeText}
                     </span>
-                    <span className="min-w-0 flex-1 text-[13px] sm:text-[13.5px] font-semibold text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.38] break-words">
+                    <span className="min-w-0 flex-1 text-[13.5px] font-semibold text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.38] break-words">
                       {task.title}
                       {/* Show "Mới" ONLY when confirmed by valid createdAt; omit redundant "Vừa cập nhật" inside this panel */}
                       {signals.freshnessKind === 'new' && (
@@ -196,7 +196,7 @@ export const RecentUpdatesPanel: React.FC<RecentUpdatesPanelProps> = ({
                   {parent && (
                     <div
                       title={`Nhóm ${parent.displayCode} · ${parent.title}`}
-                      className="text-[11.5px] text-task-muted leading-snug truncate"
+                      className="text-[11.5px] text-task-muted leading-snug line-clamp-2 sm:line-clamp-none sm:truncate"
                     >
                       Nhóm{' '}
                       <span className="font-mono-tabular font-medium text-[#475569]">
@@ -216,17 +216,17 @@ export const RecentUpdatesPanel: React.FC<RecentUpdatesPanelProps> = ({
                   )}
                 </div>
 
-                {/* Right-aligned StatusBadge + relative time + quiet chevron */}
-                <div className="flex items-center gap-2 shrink-0">
+                {/* Mobile (< sm): StatusBadge + relative time on Line 3 with right chevron; sm+: right column */}
+                <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pt-0.5 sm:pt-0">
                   <div
-                    className={`flex flex-col items-end gap-0.5 ${
+                    className={`flex items-center gap-2 ${
                       compactLayout
-                        ? ''
-                        : 'md:flex-row md:items-center md:gap-2.5'
+                        ? 'sm:flex-col sm:items-end sm:gap-0.5'
+                        : 'sm:flex-col sm:items-end sm:gap-0.5 md:flex-row md:items-center md:gap-2.5'
                     }`}
                   >
                     <StatusBadge status={task.status} compact soft />
-                    <span className="text-[11px] sm:text-[11.5px] text-task-muted tabular-nums whitespace-nowrap">
+                    <span className="text-[11.5px] text-task-muted tabular-nums whitespace-nowrap">
                       {relativeTimeLabel}
                     </span>
                   </div>

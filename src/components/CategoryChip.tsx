@@ -15,8 +15,19 @@ export const CategoryChip: React.FC<CategoryChipProps> = ({
   color,
   className = '',
 }) => {
-  const displayName = (categoryName ?? '').trim() || 'Chưa phân hạng mục';
-  const theme = getCategoryVisualTheme(categoryId, displayName, color);
+  const trimmedName = (categoryName ?? '').trim();
+  if (!trimmedName) {
+    return (
+      <span
+        title="Hạng mục: Chưa phân hạng mục"
+        className={`inline-flex items-center text-[11.5px] font-normal text-task-muted leading-snug ${className}`}
+      >
+        Chưa phân hạng mục
+      </span>
+    );
+  }
+
+  const theme = getCategoryVisualTheme(categoryId, trimmedName, color);
 
   return (
     <span
@@ -25,7 +36,7 @@ export const CategoryChip: React.FC<CategoryChipProps> = ({
         color: theme.text,
         borderColor: theme.softBorder,
       }}
-      title={`Hạng mục: ${displayName}`}
+      title={`Hạng mục: ${trimmedName}`}
       className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11.5px] font-semibold leading-snug max-w-[230px] sm:max-w-[280px] ${className}`}
     >
       <Folder
@@ -33,7 +44,7 @@ export const CategoryChip: React.FC<CategoryChipProps> = ({
         style={{ color: theme.accent }}
         aria-hidden="true"
       />
-      <span className="truncate">{displayName}</span>
+      <span className="truncate">{trimmedName}</span>
     </span>
   );
 };

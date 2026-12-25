@@ -576,8 +576,16 @@ describe('UI.4 MyTasksView SSR — Action-First Layout, Grouping Cases & Preserv
     assert.match(priorityMatch[0], /bg-\[#FFF8E5\]/);
     assert.match(recentMatch[0], /bg-\[#EAF3FA\]/);
     // Both panels have >= 3 items -> rows 2 and 3 use hidden sm:flex for mobile 1-item default preview
-    assert.equal((priorityMatch[0].match(/hidden sm:flex/g) ?? []).length, 2);
-    assert.equal((recentMatch[0].match(/hidden sm:flex/g) ?? []).length, 2);
+    assert.equal(
+      (priorityMatch[0].match(/<button[^>]*class="[^"]*hidden sm:flex/g) ?? [])
+        .length,
+      2
+    );
+    assert.equal(
+      (recentMatch[0].match(/<button[^>]*class="[^"]*hidden sm:flex/g) ?? [])
+        .length,
+      2
+    );
 
     // Inside grouped card p4 (Nghiên cứu):
     // c41 (Nghiên cứu) omits CategoryChip; c43_diff_cat (Kỹ thuật) keeps CategoryChip
@@ -678,7 +686,7 @@ describe('UI.4 MyTasksView SSR — Action-First Layout, Grouping Cases & Preserv
 
     // 1. Code + title blocks never use flex-wrap (no orphan code on separate line)
     assert.doesNotMatch(html, /flex items-baseline gap-1\.5 (?:min-w-0 )?flex-wrap/);
-    assert.match(html, /flex items-baseline gap-2 min-w-0/);
+    assert.match(html, /flex items-baseline gap-1\.5 sm:gap-2 min-w-0/);
 
     // 2. Concise freshness copy without "Vừa cập nhật · ..." duplication
     assert.match(html, /Cập nhật 2 giờ trước/);
@@ -726,5 +734,73 @@ describe('UI.4 MyTasksView SSR — Action-First Layout, Grouping Cases & Preserv
     assert.match(cAll2Html, /Thêm bước/);
     assert.match(cAll2Html, /Chi tiết/);
   });
+
+  it('UI.6.2 Mobile-first refinement: unclipped KPIs, collapsible attention summary with scope distinction, clean 1-row search+filter bar, vertical PriorityTasksPanel rows, and preserved RBAC quick actions', () => {
+    const mobileTasks: TaskItem[] = [
+      makeTask({
+        id: 'p_mob',
+        displayCode: '10',
+        title: 'Đầu việc cha dài để kiểm tra giao diện Mobile Việc của tôi',
+        assigneeUids: ['uid_a'],
+        status: 'Đang làm',
+        nextStep: null,
+        updatedAt: '2026-04-20T10:30:00Z',
+      }),
+      makeTask({
+        id: 'c_mob_1',
+        parentId: 'p_mob',
+        displayCode: '10.1',
+        title: 'Việc con chờ duyệt để kiểm tra lọc phạm vi trên Mobile',
+        assigneeUids: ['uid_a'],
+        status: 'Chờ duyệt',
+        nextStep: 'Chờ duyệt bản thảo',
+        updatedAt: '2026-04-20T11:00:00Z',
+      }),
+    ];
+
+    const html = renderToStaticMarkup(
+      React.createElement(MyTasksView, {
+        tasks: mobileTasks,
+        categories,
+        members,
+        currentUser: memberA,
+        initialQuickFilter: 'attention',
+        initialStatusFilter: 'Đang làm',
+        onSelectTask: noopSelect,
+        onQuickUpdate: noopQuickUpdate,
+        onNavigateToTasks: () => {},
+        referenceDate: REF_NOW,
+      })
+    );
+
+    // 1. KPI strip: short mobile labels without mobile truncate + hidden mobile icons
+    assert.match(html, /<span class="sm:hidden">Sắp hạn<\/span>/);
+    assert.match(html, /<span class="sm:hidden">Cập nhật<\/span>/);
+    assert.match(html, /leading-tight sm:truncate/);
+    assert.match(html, /hidden sm:block w-3\.5 h-3\.5/);
+
+    // 2. Collapsible Mobile "Cần chú ý" summary with explicit scope distinction when narrowed
+    assert.match(html, /aria-expanded="false"[^>]*>[\s\S]*?2 việc cần chú ý của tôi[\s\S]*?Lý do/);
+    assert.match(html, /Đang xem 1\/2 việc theo bộ lọc/);
+
+    // 3. PriorityTasksPanel & RecentUpdatesPanel use vertical Mobile stack + line-clamp-2 parent context
+    const priorityMatch = html.match(
+      /<section aria-label="Cần xử lý trước"[\s\S]*?<\/section>/
+    );
+    assert.ok(priorityMatch, 'Expected PriorityTasksPanel');
+    assert.match(priorityMatch[0], /flex-col items-stretch gap-1\.5 sm:flex-row/);
+    assert.match(priorityMatch[0], /line-clamp-2 sm:line-clamp-none sm:truncate/);
+
+    // 4. Clean 1-row Mobile Search + Lọc toolbar without cramped truncated "Theo nhóm" outside panel
+    assert.match(html, /placeholder="Tìm việc của tôi\.\.\."/);
+    assert.match(html, /pb-\[calc\(1rem\+env\(safe-area-inset-bottom\)\)\] sm:pb-0/);
+
+    // 5. All RBAC quick actions preserved on matched Mobile card without Mobile internal border-t divider
+    assert.match(html, /sm:border-t sm:border-\[#F1F4F8\]/);
+    assert.match(html, /Đổi trạng thái công việc 10/);
+    assert.match(html, /Thêm bước/);
+    assert.match(html, /Chi tiết/);
+  });
 });
+
 

@@ -106,6 +106,7 @@ type QuickFilterCardKey = TaskQuickFilterKey | 'pending_approval';
 interface QuickFilterCardMeta {
   key: QuickFilterCardKey;
   label: string;
+  mobileLabel?: string;
   ariaBase: string;
   description: string;
   bg: string;
@@ -156,6 +157,7 @@ const QUICK_FILTER_ITEMS: QuickFilterCardMeta[] = [
   {
     key: 'due_soon',
     label: 'Sắp đến hạn',
+    mobileLabel: 'Sắp hạn',
     ariaBase: 'Sắp đến hạn',
     description: 'Công việc đến hạn hôm nay hoặc trong 3 ngày tới',
     bg: '#FFF8E5',
@@ -180,6 +182,7 @@ const QUICK_FILTER_ITEMS: QuickFilterCardMeta[] = [
   {
     key: 'updated',
     label: 'Vừa cập nhật',
+    mobileLabel: 'Cập nhật',
     ariaBase: 'Vừa cập nhật',
     description: 'Công việc có cập nhật mới trong 48 giờ gần đây',
     bg: '#EAF3FA',
@@ -309,6 +312,8 @@ export const TasksView: React.FC<TasksViewProps> = ({
   const [stickyTop, setStickyTop] = useState(0);
   const [stickyFilterOpen, setStickyFilterOpen] = useState(false);
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [attentionDetailsExpanded, setAttentionDetailsExpanded] =
+    useState(false);
   const [openLinkMenu, setOpenLinkMenu] = useState<{
     taskId: string;
     group: 'reference' | 'result';
@@ -1063,6 +1068,10 @@ export const TasksView: React.FC<TasksViewProps> = ({
   const activeDropdownFilterCount = activeFilterChips.length;
   const activePanelFilterCount =
     activeDropdownFilterCount + (reviewOnly ? 1 : 0);
+  const activeMobileControlsCount =
+    activePanelFilterCount +
+    (viewMode !== 'grouped' ? 1 : 0) +
+    (sortMode !== 'code' ? 1 : 0);
 
   const renderAssigneeCell = (task: TaskItem) => {
     const resolved = resolveTaskAssignees(task, members);
@@ -1776,12 +1785,12 @@ export const TasksView: React.FC<TasksViewProps> = ({
         </div>
       </div>
 
-      <div className="space-y-4">
-      {/* Screen Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+      <div className="space-y-3 sm:space-y-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:pb-0">
+      {/* Screen Header (Compact single row on Mobile, full action bar on Desktop) */}
+      <div className="flex items-start sm:items-end justify-between gap-2 sm:gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2.5">
-            <h1 className="text-[22px] sm:text-[26px] font-bold text-task-ink tracking-[-0.02em] leading-tight">
+            <h1 className="text-[20px] sm:text-[26px] font-bold text-task-ink tracking-[-0.02em] leading-tight">
               Danh sách công việc
             </h1>
             <span
@@ -1789,32 +1798,33 @@ export const TasksView: React.FC<TasksViewProps> = ({
               aria-hidden="true"
             />
           </div>
-          <p className="text-xs sm:text-[13px] text-task-muted mt-1 tabular-nums">
+          <p className="text-[11.5px] sm:text-[13px] text-task-muted mt-0.5 sm:mt-1 tabular-nums leading-snug">
             <span className="font-semibold text-task-ink">
               {parentTasks.length}
             </span>{' '}
-            đầu việc cha{' '}
+            <span className="sm:hidden">nhóm</span>
+            <span className="hidden sm:inline">đầu việc cha</span>{' '}
             <span className="text-[#C5CDD8] mx-1" aria-hidden="true">
               ·
             </span>{' '}
             <span className="font-semibold text-task-ink">
               {visiblePool.length}
             </span>{' '}
-            công việc đang hoạt động
-            {showArchived ? ' (bao gồm lưu trữ)' : ''}
+            công việc
+            <span className="hidden sm:inline"> đang hoạt động</span>
+            {showArchived ? ' (gồm lưu trữ)' : ''}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+        <div className="flex items-center gap-2 shrink-0">
           {onNavigateToDocuments && (
             <button
               type="button"
               onClick={onNavigateToDocuments}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-task-border bg-white text-task-ink text-xs sm:text-[13px] font-medium hover:bg-[#F7F8FA] hover:border-[#BFC8D3] transition-colors whitespace-nowrap min-h-[40px]"
+              className="hidden sm:inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-task-border bg-white text-task-ink text-[13px] font-medium hover:bg-[#F7F8FA] hover:border-[#BFC8D3] transition-colors whitespace-nowrap min-h-[40px]"
             >
               <Library className="w-4 h-4 shrink-0 text-task-muted" />
-              <span className="hidden sm:inline">Tài liệu dự án</span>
-              <span className="sm:hidden">Tài liệu</span>
+              <span>Tài liệu dự án</span>
             </button>
           )}
 
@@ -1822,7 +1832,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
             <button
               type="button"
               onClick={toggleExpandAll}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-task-border bg-white text-task-ink text-xs sm:text-[13px] font-medium hover:bg-[#F7F8FA] hover:border-[#BFC8D3] transition-colors whitespace-nowrap min-h-[40px]"
+              className="hidden sm:inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-task-border bg-white text-task-ink text-[13px] font-medium hover:bg-[#F7F8FA] hover:border-[#BFC8D3] transition-colors whitespace-nowrap min-h-[40px]"
             >
               {allExpanded ? (
                 <>
@@ -1842,21 +1852,26 @@ export const TasksView: React.FC<TasksViewProps> = ({
             <button
               type="button"
               onClick={() => onOpenNewTask(null)}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-task-navy text-white text-sm font-semibold hover:bg-lam-tri-tue shadow-[0_1px_2px_rgba(20,36,59,0.16)] transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+              className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 rounded-xl bg-task-navy text-white text-xs sm:text-sm font-semibold hover:bg-lam-tri-tue shadow-[0_1px_2px_rgba(20,36,59,0.16)] transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
             >
               <Plus className="w-4 h-4 shrink-0 text-kim-quang" />
-              <span>{isManager ? 'Thêm đầu việc' : 'Thêm việc con'}</span>
+              <span className="sm:hidden">
+                {isManager ? 'Thêm việc' : 'Việc con'}
+              </span>
+              <span className="hidden sm:inline">
+                {isManager ? 'Thêm đầu việc' : 'Thêm việc con'}
+              </span>
             </button>
           )}
         </div>
       </div>
 
-      {/* UI.6 Pastel Quick Filter Strip (inherited from OverviewView) + Conditional Deadline Note + Attention Breakdown */}
+      {/* UI.6 / UI.6.2 Pastel Quick Filter Strip + Conditional Deadline Note + Collapsible Mobile Attention Breakdown */}
       <div className="space-y-2">
         <div
           role="region"
           aria-label="Bộ lọc nhanh công việc"
-          className={`grid gap-2 sm:gap-2.5 ${
+          className={`grid gap-1.5 sm:gap-2.5 ${
             visibleQuickFilterItems.length <= 6
               ? 'grid-cols-3 lg:grid-cols-6'
               : 'grid-cols-2 sm:grid-cols-4'
@@ -1904,22 +1919,29 @@ export const TasksView: React.FC<TasksViewProps> = ({
                     backgroundColor: isActive ? '#14243B' : item.accent,
                   }}
                 />
-                <div className="px-2.5 py-2 sm:px-3 sm:py-2.5 flex flex-col justify-between gap-1.5">
+                <div className="px-2 py-1.5 sm:px-3 sm:py-2.5 flex flex-col justify-between gap-1 sm:gap-1.5">
                   <div className="flex items-center justify-between gap-1.5 min-w-0">
                     <span
                       style={{ color: item.text }}
-                      className="text-[11.5px] sm:text-[12px] font-semibold leading-tight truncate"
+                      className="text-[11px] sm:text-[12px] font-semibold leading-tight sm:truncate"
                     >
-                      {item.label}
+                      {item.mobileLabel ? (
+                        <>
+                          <span className="sm:hidden">{item.mobileLabel}</span>
+                          <span className="hidden sm:inline">{item.label}</span>
+                        </>
+                      ) : (
+                        item.label
+                      )}
                     </span>
                     <Icon
                       style={{ color: item.iconColor }}
-                      className="w-3.5 h-3.5 shrink-0 opacity-80"
+                      className="hidden sm:block w-3.5 h-3.5 shrink-0 opacity-80"
                     />
                   </div>
                   <div
                     style={{ color: item.text }}
-                    className={`font-mono-tabular text-[19px] sm:text-[22px] font-bold leading-none tracking-tight tabular-nums ${
+                    className={`font-mono-tabular text-[18px] sm:text-[22px] font-bold leading-none tracking-tight tabular-nums ${
                       item.key !== 'all' && count === 0 ? 'opacity-65' : ''
                     }`}
                   >
@@ -1942,31 +1964,97 @@ export const TasksView: React.FC<TasksViewProps> = ({
           </p>
         )}
 
-        {/* Inline Breakdown when "Cần chú ý" quick filter is active */}
+        {/* Collapsible Mobile / Inline Desktop Breakdown when "Cần chú ý" quick filter is active */}
         {!recentActivityOnly &&
           effectiveQuickFilter === 'attention' &&
-          attentionBreakdownItems.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 rounded-lg bg-[#FDF6E3]/70 border border-[#E6D199] text-[11.5px] text-[#7D5B1C]">
-              <span className="font-semibold">
-                Gồm {attentionBreakdown.total} việc cần chú ý:
-              </span>
-              {attentionBreakdownItems.map((b, idx) => (
-                <React.Fragment key={b.key}>
-                  {idx > 0 && (
-                    <span className="text-[#CBB67E]" aria-hidden="true">
-                      ·
+          attentionBreakdownItems.length > 0 && (() => {
+            const isAttentionNarrowed =
+              visibleTotalCount !== attentionBreakdown.total;
+            return (
+              <div className="rounded-lg bg-[#FDF6E3]/75 border border-[#E6D199] text-[11.5px] text-[#7D5B1C]">
+                {/* Mobile (< sm): Compact 1-line summary + expandable reason toggle */}
+                <div className="sm:hidden">
+                  <button
+                    type="button"
+                    onClick={() => setAttentionDetailsExpanded((v) => !v)}
+                    aria-expanded={attentionDetailsExpanded}
+                    className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-left min-h-[34px]"
+                  >
+                    <span className="min-w-0 font-semibold leading-snug tabular-nums">
+                      {attentionBreakdown.total} việc cần chú ý
+                      {isAttentionNarrowed ? ' toàn dự án' : ''}
+                    </span>
+                    <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#8A631B] whitespace-nowrap shrink-0">
+                      <span>Lý do</span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                          attentionDetailsExpanded ? 'rotate-180' : ''
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </span>
+                  </button>
+                  {isAttentionNarrowed && (
+                    <div className="px-2.5 pb-1.5 -mt-0.5 text-[11px] text-[#8E7136] tabular-nums">
+                      Đang xem {visibleTotalCount}/{visiblePool.length} việc
+                      theo bộ lọc
+                    </div>
+                  )}
+                  {attentionDetailsExpanded && (
+                    <div className="px-2.5 pb-2 pt-1.5 border-t border-[#E6D199]/70 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] leading-snug">
+                      {attentionBreakdownItems.map((b, idx) => (
+                        <React.Fragment key={b.key}>
+                          {idx > 0 && (
+                            <span
+                              className="text-[#CBB67E]"
+                              aria-hidden="true"
+                            >
+                              ·
+                            </span>
+                          )}
+                          <span className="tabular-nums">
+                            {b.label} ({b.count})
+                          </span>
+                        </React.Fragment>
+                      ))}
+                      <span className="text-[#9A7E44]">
+                        (một việc có thể có nhiều cảnh báo)
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Desktop & Tablet (sm+): Preserved inline breakdown + scope note if narrowed */}
+                <div className="hidden sm:flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
+                  <span className="font-semibold">
+                    Gồm {attentionBreakdown.total} việc cần chú ý
+                    {isAttentionNarrowed ? ' toàn dự án' : ''}:
+                  </span>
+                  {attentionBreakdownItems.map((b, idx) => (
+                    <React.Fragment key={b.key}>
+                      {idx > 0 && (
+                        <span className="text-[#CBB67E]" aria-hidden="true">
+                          ·
+                        </span>
+                      )}
+                      <span className="tabular-nums">
+                        {b.label} ({b.count})
+                      </span>
+                    </React.Fragment>
+                  ))}
+                  <span className="text-[#9A7E44]">
+                    (một việc có thể có nhiều cảnh báo)
+                  </span>
+                  {isAttentionNarrowed && (
+                    <span className="text-[#8E7136] font-medium tabular-nums">
+                      · Đang xem {visibleTotalCount}/{visiblePool.length} việc
+                      theo bộ lọc
                     </span>
                   )}
-                  <span className="tabular-nums">
-                    {b.label} ({b.count})
-                  </span>
-                </React.Fragment>
-              ))}
-              <span className="text-[#9A7E44]">
-                (một việc có thể có nhiều cảnh báo)
-              </span>
-            </div>
-          )}
+                </div>
+              </div>
+            );
+          })()}
       </div>
 
       {/* UI.3 / UI.6 Activity-First Summary: Recent Updates in the last 48 hours */}
@@ -1979,12 +2067,12 @@ export const TasksView: React.FC<TasksViewProps> = ({
         onSelectTask={onSelectTask}
       />
 
-      {/* Unified White Search & Filter Bar (Compact Mobile + Full Desktop) */}
+      {/* Unified White Search & Filter Bar (Clean 1-Row Mobile + Full Desktop) */}
       <div
         ref={filterBarRef}
-        className="bg-white border border-task-border rounded-xl p-2.5 sm:p-3.5 shadow-[0_1px_2px_rgba(20,36,59,0.04)]"
+        className="bg-white border border-task-border rounded-xl p-2 sm:p-3.5 shadow-[0_1px_2px_rgba(20,36,59,0.04)]"
       >
-        {/* Mobile (< sm) Compact Search + Filter Trigger + Expandable Panel */}
+        {/* Mobile (< sm) Clean 1-Row Search + Filter Trigger + Expandable Full-Width Panel */}
         <div className="sm:hidden">
           <div className="flex items-center gap-2">
             <div className="relative flex-1 min-w-0">
@@ -1993,9 +2081,9 @@ export const TasksView: React.FC<TasksViewProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Tìm mã, tên, phụ trách..."
+                placeholder="Tìm công việc..."
                 aria-label="Tìm kiếm công việc"
-                className="w-full pl-9 pr-9 py-1.5 text-sm bg-[#F7F8FA] border border-task-border rounded-lg text-task-ink placeholder:text-[#8A96A6] focus:outline-none focus:ring-2 focus:ring-lam-sang/30 focus:border-lam-sang focus:bg-white min-h-[40px] transition-colors"
+                className="w-full pl-9 pr-9 py-2 text-sm bg-[#F7F8FA] border border-task-border rounded-lg text-task-ink placeholder:text-[#8A96A6] focus:outline-none focus:ring-2 focus:ring-lam-sang/30 focus:border-lam-sang focus:bg-white min-h-[44px] transition-colors"
               />
               {searchQuery && (
                 <button
@@ -2018,70 +2106,25 @@ export const TasksView: React.FC<TasksViewProps> = ({
               aria-label={
                 mobileFilterOpen ? 'Đóng bộ lọc danh sách' : 'Mở bộ lọc danh sách'
               }
-              className={`inline-flex items-center justify-center gap-1.5 px-3 min-h-[40px] text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-lam-sang ${
-                mobileFilterOpen || activePanelFilterCount > 0
+              className={`inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-lam-sang ${
+                mobileFilterOpen || activeMobileControlsCount > 0
                   ? 'bg-lam-sang-soft border-lam-sang/45 text-lam-sang-ink'
                   : 'bg-white border-task-border text-task-ink hover:bg-[#F7F8FA]'
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
               <span>Lọc</span>
-              {activePanelFilterCount > 0 && (
+              {activeMobileControlsCount > 0 && (
                 <span className="font-mono-tabular text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-lam-sang text-white leading-none">
-                  {activePanelFilterCount}
+                  {activeMobileControlsCount}
                 </span>
               )}
             </button>
           </div>
 
-          {/* Mobile View Mode + Sort Compact Row */}
-          <div className="mt-2 flex items-center gap-1.5">
-            <div
-              role="group"
-              aria-label="Chế độ xem danh sách"
-              className="flex-1 min-w-0 grid grid-cols-2 p-0.5 rounded-lg bg-[#F2F4F7] border border-task-border-subtle"
-            >
-              <button
-                type="button"
-                onClick={() => setViewMode('grouped')}
-                aria-pressed={viewMode === 'grouped'}
-                className={`px-2 py-1.5 text-[11.5px] rounded-md transition-colors whitespace-nowrap truncate ${
-                  viewMode === 'grouped'
-                    ? 'bg-white text-task-ink font-semibold shadow-xs'
-                    : 'text-task-muted font-medium hover:text-task-ink'
-                }`}
-              >
-                Theo nhóm
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('flat')}
-                aria-pressed={viewMode === 'flat'}
-                className={`px-2 py-1.5 text-[11.5px] rounded-md transition-colors whitespace-nowrap truncate ${
-                  viewMode === 'flat'
-                    ? 'bg-white text-task-ink font-semibold shadow-xs'
-                    : 'text-task-muted font-medium hover:text-task-ink'
-                }`}
-              >
-                Ưu tiên
-              </button>
-            </div>
-
-            <select
-              aria-label="Sắp xếp công việc"
-              value={sortMode}
-              onChange={(e) => setSortMode(e.target.value as TaskSortMode)}
-              className="px-2 py-1.5 text-[11.5px] font-medium rounded-lg border border-task-border bg-white text-task-ink focus:outline-none focus:ring-2 focus:ring-lam-sang/30 min-h-[34px] shrink-0"
-            >
-              <option value="code">Theo mã</option>
-              <option value="recent">Cập nhật gần nhất</option>
-              <option value="priority">Cần xử lý trước</option>
-            </select>
-          </div>
-
-          {/* Slim Status Strip: Count + Quick Review Toggle */}
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs text-task-muted tabular-nums whitespace-nowrap">
+          {/* Slim Status Strip: Count + Active View/Sort Hint + Reset */}
+          <div className="mt-1.5 flex items-center justify-between gap-2 px-0.5">
+            <div className="text-[11.5px] text-task-muted tabular-nums min-w-0 truncate">
               Đang xem{' '}
               <span
                 className={`font-mono-tabular font-semibold ${
@@ -2091,48 +2134,35 @@ export const TasksView: React.FC<TasksViewProps> = ({
                 {visibleTotalCount}/{visiblePool.length}
               </span>{' '}
               việc
-            </div>
-
-            <div className="inline-flex items-center gap-1.5">
-              {(reviewFlagCount > 0 || reviewOnly) && (
-                <button
-                  type="button"
-                  onClick={() => setReviewOnly((v) => !v)}
-                  aria-pressed={reviewOnly}
-                  className={`inline-flex items-center gap-1 px-2.5 min-h-[30px] text-[11.5px] font-medium rounded-lg border transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-lam-sang ${
-                    reviewOnly
-                      ? 'bg-task-navy border-task-navy text-kim-quang font-semibold'
-                      : 'bg-white border-task-border text-task-ink hover:bg-[#F7F8FA]'
-                  }`}
-                >
-                  <AlertCircle
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      reviewOnly ? 'text-kim-quang' : 'text-task-gold'
-                    }`}
-                  />
-                  <span>
-                    Cần rà soát
-                    {reviewFlagCount > 0 ? ` (${reviewFlagCount})` : ''}
-                  </span>
-                </button>
+              {viewMode === 'flat' && (
+                <span className="text-[#526071]"> · Danh sách ưu tiên</span>
               )}
-
-              {hasActiveFilter && !mobileFilterOpen && (
-                <button
-                  type="button"
-                  onClick={resetFilters}
-                  className="inline-flex items-center gap-1 px-2 min-h-[30px] text-[11.5px] font-semibold rounded-lg bg-chu-sa-soft border border-chu-sa-border text-chu-sa hover:bg-chu-sa hover:text-white transition-colors whitespace-nowrap"
-                >
-                  <RotateCcw className="w-3 h-3 shrink-0" />
-                  <span>Xóa lọc</span>
-                </button>
+              {sortMode !== 'code' && (
+                <span className="text-[#526071]">
+                  {' '}
+                  ·{' '}
+                  {sortMode === 'recent'
+                    ? 'Cập nhật gần nhất'
+                    : 'Cần xử lý trước'}
+                </span>
               )}
             </div>
+
+            {hasActiveFilter && !mobileFilterOpen && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex items-center gap-1 px-2 min-h-[28px] text-[11.5px] font-semibold rounded-lg bg-chu-sa-soft border border-chu-sa-border text-chu-sa hover:bg-chu-sa hover:text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-3 h-3 shrink-0" />
+                <span>Xóa lọc</span>
+              </button>
+            )}
           </div>
 
           {/* Compact Active Filter Summary Chips (when panel closed) */}
-          {!mobileFilterOpen && activeFilterChips.length > 0 && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          {!mobileFilterOpen && (activeFilterChips.length > 0 || reviewOnly) && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
               {activeFilterChips.map((chip) => (
                 <button
                   key={chip.key}
@@ -2145,18 +2175,29 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   <X className="w-3 h-3 shrink-0" />
                 </button>
               ))}
+              {reviewOnly && (
+                <button
+                  type="button"
+                  onClick={() => setReviewOnly(false)}
+                  title="Bỏ lọc: Cần rà soát"
+                  className="inline-flex items-center gap-1 min-h-[28px] px-2 text-[11px] font-semibold rounded-md border bg-task-navy border-task-navy text-kim-quang transition-colors"
+                >
+                  <span>Cần rà soát</span>
+                  <X className="w-3 h-3 shrink-0" />
+                </button>
+              )}
             </div>
           )}
 
-          {/* Expandable Mobile Filter Panel (in-flow inside filterBarRef, never covered by sticky/bottom bar) */}
+          {/* Expandable Mobile Filter & View Options Panel (full-width controls, zero truncation) */}
           {mobileFilterOpen && (
             <div
               id="mobile-tasks-filter-panel"
-              className="mt-2.5 pt-3 border-t border-task-border-subtle space-y-2.5"
+              className="mt-2.5 pt-3 border-t border-task-border-subtle space-y-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-task-ink">
-                  Bộ lọc danh sách
+                  Bộ lọc &amp; hiển thị
                 </span>
                 <button
                   type="button"
@@ -2165,14 +2206,75 @@ export const TasksView: React.FC<TasksViewProps> = ({
                     mobileFilterBtnRef.current?.focus();
                   }}
                   aria-label="Đóng bộ lọc"
-                  className="inline-flex items-center gap-1 px-2 min-h-[30px] rounded-lg text-xs font-medium text-task-muted hover:text-task-ink hover:bg-[#F2F5F8] transition-colors"
+                  className="inline-flex items-center gap-1 px-2 min-h-[32px] rounded-lg text-xs font-medium text-task-muted hover:text-task-ink hover:bg-[#F2F5F8] transition-colors"
                 >
                   <span>Đóng</span>
                   <X className="w-3.5 h-3.5 shrink-0" />
                 </button>
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-2.5">
+                {/* View Mode Toggle: full-width, no truncate */}
+                <div>
+                  <span className="block text-[11px] font-medium text-task-muted mb-1">
+                    Chế độ xem
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Chế độ xem danh sách"
+                    className="grid grid-cols-2 p-0.5 rounded-lg bg-[#F2F4F7] border border-task-border-subtle"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('grouped')}
+                      aria-pressed={viewMode === 'grouped'}
+                      className={`px-2.5 py-2 text-xs rounded-md transition-colors min-h-[40px] whitespace-nowrap ${
+                        viewMode === 'grouped'
+                          ? 'bg-white text-task-ink font-semibold shadow-xs'
+                          : 'text-task-muted font-medium hover:text-task-ink'
+                      }`}
+                    >
+                      Theo nhóm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('flat')}
+                      aria-pressed={viewMode === 'flat'}
+                      className={`px-2.5 py-2 text-xs rounded-md transition-colors min-h-[40px] whitespace-nowrap ${
+                        viewMode === 'flat'
+                          ? 'bg-white text-task-ink font-semibold shadow-xs'
+                          : 'text-task-muted font-medium hover:text-task-ink'
+                      }`}
+                    >
+                      Danh sách ưu tiên
+                    </button>
+                  </div>
+                </div>
+
+                {/* Sort Select */}
+                <div>
+                  <label
+                    htmlFor="mobile-tasks-sort"
+                    className="block text-[11px] font-medium text-task-muted mb-1"
+                  >
+                    Sắp xếp
+                  </label>
+                  <select
+                    id="mobile-tasks-sort"
+                    aria-label="Sắp xếp công việc"
+                    value={sortMode}
+                    onChange={(e) =>
+                      setSortMode(e.target.value as TaskSortMode)
+                    }
+                    className="w-full px-3 py-2 text-[13px] font-medium rounded-lg border border-task-border bg-white text-task-ink focus:outline-none focus:ring-2 focus:ring-lam-sang/30 min-h-[44px]"
+                  >
+                    <option value="code">Theo mã công việc</option>
+                    <option value="recent">Cập nhật gần nhất</option>
+                    <option value="priority">Cần xử lý trước</option>
+                  </select>
+                </div>
+
+                {/* Status Select */}
                 <div>
                   <label
                     htmlFor="mobile-filter-status"
@@ -2185,7 +2287,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                     aria-label="Lọc theo trạng thái"
                     value={statusFilter}
                     onChange={(e) => setStatusFilter(e.target.value)}
-                    className={`w-full px-3 py-2 text-[13px] rounded-lg border focus:outline-none focus:ring-2 focus:ring-lam-sang/30 min-h-[40px] transition-colors ${
+                    className={`w-full px-3 py-2 text-[13px] rounded-lg border focus:outline-none focus:ring-2 focus:ring-lam-sang/30 min-h-[44px] transition-colors ${
                       statusFilter !== 'all'
                         ? 'bg-lam-sang-soft border-lam-sang/40 text-task-ink font-medium'
                         : 'bg-white border-task-border text-task-ink'
@@ -2203,6 +2305,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   </select>
                 </div>
 
+                {/* Category Select */}
                 <div>
                   <label
                     htmlFor="mobile-filter-category"
@@ -2215,7 +2318,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                     aria-label="Lọc theo hạng mục"
                     value={categoryFilter}
                     onChange={(e) => setCategoryFilter(e.target.value)}
-                    className={`w-full px-3 py-2 text-[13px] rounded-lg border focus:outline-none focus:ring-2 focus:ring-lam-sang/30 min-h-[40px] transition-colors ${
+                    className={`w-full px-3 py-2 text-[13px] rounded-lg border focus:outline-none focus:ring-2 focus:ring-lam-sang/30 min-h-[44px] transition-colors ${
                       categoryFilter !== 'all'
                         ? 'bg-thanh-ngoc-soft border-thanh-ngoc/40 text-task-ink font-medium'
                         : 'bg-white border-task-border text-task-ink'
@@ -2232,6 +2335,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   </select>
                 </div>
 
+                {/* Assignee Select */}
                 <div>
                   <label
                     htmlFor="mobile-filter-assignee"
@@ -2244,7 +2348,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                     aria-label="Lọc theo người phụ trách"
                     value={assigneeFilter}
                     onChange={(e) => setAssigneeFilter(e.target.value)}
-                    className={`w-full px-3 py-2 text-[13px] rounded-lg border focus:outline-none focus:ring-2 focus:ring-lam-sang/30 min-h-[40px] transition-colors ${
+                    className={`w-full px-3 py-2 text-[13px] rounded-lg border focus:outline-none focus:ring-2 focus:ring-lam-sang/30 min-h-[44px] transition-colors ${
                       assigneeFilter !== 'all'
                         ? 'bg-minh-kim-soft border-minh-kim-border text-task-ink font-medium'
                         : 'bg-white border-task-border text-task-ink'
@@ -2268,11 +2372,12 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   </select>
                 </div>
 
+                {/* Review Filter Toggle */}
                 <button
                   type="button"
                   onClick={() => setReviewOnly((v) => !v)}
                   aria-pressed={reviewOnly}
-                  className={`w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-[13px] font-medium rounded-lg border transition-colors min-h-[40px] whitespace-nowrap ${
+                  className={`w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-[13px] font-medium rounded-lg border transition-colors min-h-[44px] whitespace-nowrap ${
                     reviewOnly
                       ? 'bg-task-navy border-task-navy text-kim-quang font-semibold'
                       : 'bg-white border-task-border text-task-ink hover:bg-[#F7F8FA]'
@@ -2288,17 +2393,59 @@ export const TasksView: React.FC<TasksViewProps> = ({
                     {reviewFlagCount > 0 ? ` (${reviewFlagCount})` : ''}
                   </span>
                 </button>
+
+                {/* Secondary Mobile Utilities moved from Header to reduce clutter */}
+                {((viewMode === 'grouped' &&
+                  parentsWithVisibleChildren.length > 0) ||
+                  onNavigateToDocuments) && (
+                  <div className="pt-1 flex flex-wrap items-center gap-2">
+                    {viewMode === 'grouped' &&
+                      parentsWithVisibleChildren.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={toggleExpandAll}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-task-border bg-[#F8FAFC] text-task-ink text-xs font-medium hover:bg-[#F0F3F7] transition-colors whitespace-nowrap min-h-[40px]"
+                        >
+                          {allExpanded ? (
+                            <>
+                              <ChevronsDownUp className="w-3.5 h-3.5 shrink-0 text-task-muted" />
+                              <span>Thu gọn việc con</span>
+                            </>
+                          ) : (
+                            <>
+                              <ChevronsUpDown className="w-3.5 h-3.5 shrink-0 text-task-muted" />
+                              <span>Mở tất cả việc con</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+
+                    {onNavigateToDocuments && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileFilterOpen(false);
+                          onNavigateToDocuments();
+                        }}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-task-border bg-[#F8FAFC] text-task-ink text-xs font-medium hover:bg-[#F0F3F7] transition-colors whitespace-nowrap min-h-[40px]"
+                      >
+                        <Library className="w-3.5 h-3.5 shrink-0 text-task-muted" />
+                        <span>Tài liệu dự án</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
-              <div className="pt-2 border-t border-task-border-subtle flex items-center justify-between gap-2">
+              <div className="pt-2.5 border-t border-task-border-subtle flex items-center justify-between gap-2">
                 {hasActiveFilter ? (
                   <button
                     type="button"
                     onClick={resetFilters}
-                    className="inline-flex items-center gap-1.5 px-2.5 min-h-[38px] text-xs font-semibold text-chu-sa hover:bg-chu-sa-soft rounded-lg transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 min-h-[44px] text-xs font-semibold text-chu-sa hover:bg-chu-sa-soft rounded-lg transition-colors"
                   >
                     <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                    <span>Xóa bộ lọc</span>
+                    <span>Xóa lọc</span>
                   </button>
                 ) : (
                   <span className="text-[11.5px] text-task-muted">
@@ -2311,9 +2458,9 @@ export const TasksView: React.FC<TasksViewProps> = ({
                     setMobileFilterOpen(false);
                     mobileFilterBtnRef.current?.focus();
                   }}
-                  className="px-4 min-h-[38px] text-xs font-semibold bg-task-navy text-white rounded-lg hover:bg-lam-tri-tue transition-colors"
+                  className="px-4 min-h-[44px] text-xs font-semibold bg-task-navy text-white rounded-lg hover:bg-lam-tri-tue transition-colors"
                 >
-                  Xong
+                  Áp dụng
                 </button>
               </div>
             </div>
@@ -2614,7 +2761,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   key={task.id}
                   id={`task-flat-${task.id}`}
                   onClick={() => onSelectTask(task.id)}
-                  className={`relative px-3.5 py-3 sm:px-5 sm:py-3 bg-white hover:bg-[#FAFBFD] transition-colors cursor-pointer first:rounded-t-xl last:rounded-b-xl ${
+                  className={`relative px-3 py-2.5 sm:px-5 sm:py-3 bg-white hover:bg-[#FAFBFD] transition-colors cursor-pointer first:rounded-t-xl last:rounded-b-xl ${
                     hasOpenPopover ? 'z-20' : ''
                   }`}
                 >
@@ -2624,7 +2771,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                       {parentContext && (
                         <div
                           title={`Nhóm ${parentContext.displayCode} · ${parentContext.title}`}
-                          className="mb-1 text-[11.5px] text-task-muted leading-snug truncate"
+                          className="mb-0.5 sm:mb-1 text-[11.5px] text-task-muted leading-snug line-clamp-2 sm:line-clamp-none sm:truncate"
                         >
                           Nhóm{' '}
                           <span className="font-mono-tabular font-medium text-[#475569]">
@@ -2637,7 +2784,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                         </div>
                       )}
                       {isOrphan && (
-                        <div className="mb-1 text-[11.5px] text-task-muted leading-snug">
+                        <div className="mb-0.5 sm:mb-1 text-[11.5px] text-task-muted leading-snug">
                           Nhóm cha không khả dụng
                         </div>
                       )}
@@ -2653,7 +2800,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                             aria-label={`Mở chi tiết công việc ${task.displayCode}: ${task.title}`}
                             className="text-left w-full group focus-visible:outline-2 focus-visible:outline-lam-sang rounded-sm"
                           >
-                            <div className="flex items-baseline gap-2 min-w-0">
+                            <div className="flex items-baseline gap-1.5 sm:gap-2 min-w-0">
                               <span
                                 className={`font-mono-tabular shrink-0 ${
                                   task.parentId
@@ -2666,13 +2813,13 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                   Boolean(task.parentId)
                                 )}
                               </span>
-                              <span className="min-w-0 flex-1 text-[14.5px] font-semibold tracking-[-0.01em] text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/80 underline-offset-4 leading-[1.38] break-words transition-colors">
+                              <span className="min-w-0 flex-1 text-[14px] sm:text-[14.5px] font-semibold tracking-[-0.01em] text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/80 underline-offset-4 leading-[1.36] sm:leading-[1.38] break-words transition-colors">
                                 {task.title}
                               </span>
                             </div>
                           </button>
 
-                          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-5 text-task-muted">
+                          <div className="mt-1 sm:mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] sm:text-[12px] leading-5 text-task-muted">
                             <CategoryChip
                               categoryId={effCat.categoryId}
                               categoryName={effCat.category}
@@ -2718,7 +2865,8 @@ export const TasksView: React.FC<TasksViewProps> = ({
                           </div>
                         </div>
 
-                        <div className="lg:hidden shrink-0">
+                        {/* Tablet (sm..md) StatusBadge — hidden on Mobile so Title uses 100% width */}
+                        <div className="hidden sm:block lg:hidden shrink-0">
                           <StatusBadge status={task.status} compact soft />
                         </div>
                       </div>
@@ -2758,9 +2906,12 @@ export const TasksView: React.FC<TasksViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Mobile (< lg) Flat Row Meta */}
-                  <div className="lg:hidden mt-2 pt-2 border-t border-[#EEF1F5] space-y-1">
-                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
+                  {/* Mobile & Tablet (< lg) Flat Row Meta — compact inline status + assignees + due date without Mobile divider */}
+                  <div className="lg:hidden mt-1.5 sm:mt-2 sm:pt-2 sm:border-t sm:border-[#EEF1F5] space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <div className="sm:hidden shrink-0">
+                        <StatusBadge status={task.status} compact soft />
+                      </div>
                       <div className="min-w-0 flex-1">
                         {renderAssigneeCell(task)}
                       </div>
@@ -2772,7 +2923,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                       )}
                     </div>
                     {task.nextStep && task.nextStep.trim() ? (
-                      <div className="text-[13px] text-[#475569] leading-[1.42] break-words">
+                      <div className="text-[12.5px] sm:text-[13px] text-[#475569] leading-[1.4] break-words">
                         <span className="text-task-muted font-medium">
                           Bước tiếp:{' '}
                         </span>
@@ -2780,7 +2931,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                       </div>
                     ) : (
                       taskSignals.isMissingNextStep && (
-                        <div className="inline-flex items-center gap-1 text-[12px] font-medium text-[#9A6B16]">
+                        <div className="inline-flex items-center gap-1 text-[11.5px] sm:text-[12px] font-medium text-[#9A6B16]">
                           <AlertTriangle
                             className="w-3.5 h-3.5 shrink-0"
                             aria-hidden="true"
@@ -2795,7 +2946,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
             })}
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-2 sm:space-y-2.5">
             {filteredTree.map(
               ({
                 parent,
@@ -2868,7 +3019,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   {/* Parent Row — unified pure white surface regardless of children/expanded state */}
                   <div
                     onClick={handleParentPrimaryAction}
-                    className={`px-3.5 py-3 sm:px-5 sm:py-3.5 bg-white hover:bg-[#FAFBFD] transition-colors cursor-pointer ${
+                    className={`px-3 py-2.5 sm:px-5 sm:py-3.5 bg-white hover:bg-[#FAFBFD] transition-colors cursor-pointer ${
                       isExpanded ? 'rounded-t-xl' : 'rounded-xl'
                     }`}
                   >
@@ -2912,61 +3063,57 @@ export const TasksView: React.FC<TasksViewProps> = ({
                         </div>
 
                         <div className="flex-1 min-w-0">
-                          {/* Mobile (< sm) Compact Top Header: Chevron + Unboxed Code <-> StatusBadge */}
-                          <div className="flex sm:hidden items-start justify-between gap-2">
-                            <div className="flex items-start gap-1.5 min-w-0 flex-1">
-                              {hasChildren && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    toggleParent(parent.id, isExpanded);
-                                  }}
-                                  aria-expanded={isExpanded}
-                                  aria-controls={childrenRegionId}
-                                  aria-label={
-                                    isExpanded
-                                      ? `Thu gọn ${subtaskCountLabel} của ${parent.displayCode}`
-                                      : `Mở rộng ${subtaskCountLabel} của ${parent.displayCode}`
-                                  }
-                                  className={`relative -ml-1 mt-0.5 w-6 h-6 inline-flex items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-lam-sang before:content-[''] before:absolute before:-inset-2 shrink-0 ${
-                                    isExpanded
-                                      ? 'text-task-ink bg-[#EEF2F6]'
-                                      : 'text-task-muted hover:bg-[#F2F5F8] hover:text-task-ink'
-                                  }`}
-                                >
-                                  <ChevronRight
-                                    className={`w-4 h-4 shrink-0 transition-transform duration-150 ${
-                                      isExpanded ? 'rotate-90' : ''
-                                    }`}
-                                    aria-hidden="true"
-                                  />
-                                </button>
-                              )}
+                          {/* Mobile (< sm) Full-Width Top Header: Chevron + Aligned Unboxed Code & Title (Status moves to Line 2) */}
+                          <div className="flex sm:hidden items-start gap-1.5 min-w-0">
+                            {hasChildren && (
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  onSelectTask(parent.id);
+                                  toggleParent(parent.id, isExpanded);
                                 }}
-                                aria-label={`Mở chi tiết công việc ${parent.displayCode}: ${parent.title}`}
-                                className="text-left min-w-0 flex-1 group focus-visible:outline-2 focus-visible:outline-lam-sang rounded-sm"
+                                aria-expanded={isExpanded}
+                                aria-controls={childrenRegionId}
+                                aria-label={
+                                  isExpanded
+                                    ? `Thu gọn ${subtaskCountLabel} của ${parent.displayCode}`
+                                    : `Mở rộng ${subtaskCountLabel} của ${parent.displayCode}`
+                                }
+                                className={`relative -ml-1 mt-0.5 w-6 h-6 inline-flex items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-lam-sang before:content-[''] before:absolute before:-inset-2 shrink-0 ${
+                                  isExpanded
+                                    ? 'text-task-ink bg-[#EEF2F6]'
+                                    : 'text-task-muted hover:bg-[#F2F5F8] hover:text-task-ink'
+                                }`}
                               >
-                                <span className="font-mono-tabular text-[13px] font-bold text-[#9A7738] mr-1.5">
+                                <ChevronRight
+                                  className={`w-4 h-4 shrink-0 transition-transform duration-150 ${
+                                    isExpanded ? 'rotate-90' : ''
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectTask(parent.id);
+                              }}
+                              aria-label={`Mở chi tiết công việc ${parent.displayCode}: ${parent.title}`}
+                              className="text-left min-w-0 flex-1 group focus-visible:outline-2 focus-visible:outline-lam-sang rounded-sm"
+                            >
+                              <div className="flex items-baseline gap-1.5 min-w-0">
+                                <span className="font-mono-tabular text-[13px] font-bold text-[#9A7738] shrink-0">
                                   {formatUnboxedTaskCode(
                                     parent.displayCode,
                                     Boolean(isOrphanChildGroup)
                                   )}
                                 </span>
-                                <span className="text-[14.5px] font-semibold tracking-[-0.01em] text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/80 underline-offset-4 leading-[1.36] break-words">
+                                <span className="min-w-0 flex-1 text-[14.5px] font-semibold tracking-[-0.01em] text-task-ink group-hover:text-task-navy group-hover:underline decoration-task-gold/80 underline-offset-4 leading-[1.35] break-words">
                                   {parent.title}
                                 </span>
-                              </button>
-                            </div>
-
-                            <div className="shrink-0 pt-0.5">
-                              <StatusBadge status={parent.status} compact soft />
-                            </div>
+                              </div>
+                            </button>
                           </div>
 
                           {/* Desktop/Tablet (sm+) Unboxed Code + Wide Dominant Title (title opens drawer, chevron toggles children) */}
@@ -3298,13 +3445,16 @@ export const TasksView: React.FC<TasksViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Mobile (< lg) Parent Meta — aligned cleanly with parent title */}
+                    {/* Mobile & Tablet (< lg) Parent Meta — compact status + assignees + due date without Mobile divider */}
                     <div
-                      className={`lg:hidden mt-2.5 pt-2 border-t border-[#EEF1F5] space-y-1.5 ${
+                      className={`lg:hidden mt-1.5 sm:mt-2.5 sm:pt-2 sm:border-t sm:border-[#EEF1F5] space-y-1 sm:space-y-1.5 ${
                         hasChildren ? 'sm:pl-[38px]' : ''
                       }`}
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                        <div className="sm:hidden shrink-0">
+                          <StatusBadge status={parent.status} compact soft />
+                        </div>
                         <div className="min-w-0 flex-1">
                           {renderAssigneeCell(parent)}
                         </div>
@@ -3316,7 +3466,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                         )}
                       </div>
                       {parent.nextStep && parent.nextStep.trim() ? (
-                        <div className="text-[13px] text-[#475569] leading-[1.42] break-words">
+                        <div className="text-[12.5px] sm:text-[13px] text-[#475569] leading-[1.4] break-words">
                           <span className="text-task-muted font-medium">
                             Bước tiếp:{' '}
                           </span>
@@ -3324,7 +3474,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                         </div>
                       ) : (
                         parentSignals.isMissingNextStep && (
-                          <div className="inline-flex items-center gap-1 text-[12px] font-medium text-[#9A6B16]">
+                          <div className="inline-flex items-center gap-1 text-[11.5px] sm:text-[12px] font-medium text-[#9A6B16]">
                             <AlertTriangle
                               className="w-3.5 h-3.5 shrink-0"
                               aria-hidden="true"
@@ -3377,18 +3527,18 @@ export const TasksView: React.FC<TasksViewProps> = ({
                           <div
                             key={child.id}
                             onClick={() => onSelectTask(child.id)}
-                            className="relative pl-7 pr-3.5 py-2.5 sm:px-5 sm:py-2.5 bg-white hover:bg-[#FAFBFD] transition-colors cursor-pointer last:rounded-b-xl"
+                            className="relative pl-6 pr-3 py-2 sm:px-5 sm:py-2.5 bg-white hover:bg-[#FAFBFD] transition-colors cursor-pointer last:rounded-b-xl"
                           >
                             {/* Mobile (< sm) subtle neutral tree connector */}
                             <span
                               aria-hidden="true"
-                              className={`sm:hidden absolute left-[14px] top-0 w-px bg-task-border pointer-events-none ${
-                                isLastChild ? 'h-[21px]' : 'bottom-0'
+                              className={`sm:hidden absolute left-[12px] top-0 w-px bg-task-border pointer-events-none ${
+                                isLastChild ? 'h-[18px]' : 'bottom-0'
                               }`}
                             />
                             <span
                               aria-hidden="true"
-                              className="sm:hidden absolute left-[14px] top-[21px] w-[10px] h-px bg-task-border pointer-events-none"
+                              className="sm:hidden absolute left-[12px] top-[18px] w-[9px] h-px bg-task-border pointer-events-none"
                             />
 
                             {/* Tablet & Desktop (sm+) subtle neutral tree connector aligned under parent chevron */}
@@ -3417,12 +3567,14 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                       aria-label={`Mở chi tiết công việc ${child.displayCode}: ${child.title}`}
                                       className="text-left w-full group focus-visible:outline-2 focus-visible:outline-lam-sang rounded-sm"
                                     >
-                                      <span className="font-mono-tabular text-[12px] font-medium text-task-muted mr-1.5">
-                                        {child.displayCode}
-                                      </span>
-                                      <span className="text-[13.75px] sm:text-[14px] font-medium text-[#24364E] group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.4] break-words transition-colors">
-                                        {child.title}
-                                      </span>
+                                      <div className="flex items-baseline gap-1.5 min-w-0">
+                                        <span className="font-mono-tabular text-[12px] font-medium text-task-muted shrink-0">
+                                          {child.displayCode}
+                                        </span>
+                                        <span className="min-w-0 flex-1 text-[13.5px] sm:text-[14px] font-medium text-[#24364E] group-hover:text-task-navy group-hover:underline decoration-task-gold/75 underline-offset-4 leading-[1.38] sm:leading-[1.4] break-words transition-colors">
+                                          {child.title}
+                                        </span>
+                                      </div>
                                     </button>
 
                                     {hasChildMetaRow && (
@@ -3481,8 +3633,8 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                     )}
                                   </div>
 
-                                  {/* Mobile & Tablet (< lg) StatusBadge */}
-                                  <div className="lg:hidden shrink-0">
+                                  {/* Tablet (sm..md) StatusBadge — hidden on Mobile so Child Title uses 100% width */}
+                                  <div className="hidden sm:block lg:hidden shrink-0">
                                     <StatusBadge
                                       status={child.status}
                                       compact
@@ -3526,9 +3678,16 @@ export const TasksView: React.FC<TasksViewProps> = ({
                               </div>
                             </div>
 
-                            {/* Mobile (< lg) Child Meta — clean alignment, zero horizontal overflow */}
-                            <div className="lg:hidden pl-0 sm:pl-[44px] mt-1.5 space-y-1">
-                              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
+                            {/* Mobile & Tablet (< lg) Child Meta — compact inline status + assignees + due date */}
+                            <div className="lg:hidden pl-0 sm:pl-[44px] mt-1 sm:mt-1.5 space-y-1">
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                                <div className="sm:hidden shrink-0">
+                                  <StatusBadge
+                                    status={child.status}
+                                    compact
+                                    soft
+                                  />
+                                </div>
                                 <div className="min-w-0 flex-1">
                                   {renderAssigneeCell(child)}
                                 </div>
@@ -3544,7 +3703,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                 )}
                               </div>
                               {child.nextStep && child.nextStep.trim() ? (
-                                <div className="text-[13px] text-[#475569] leading-[1.42] break-words">
+                                <div className="text-[12.5px] sm:text-[13px] text-[#475569] leading-[1.4] break-words">
                                   <span className="text-task-muted font-medium">
                                     Bước tiếp:{' '}
                                   </span>
@@ -3552,7 +3711,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                 </div>
                               ) : (
                                 childSignals.isMissingNextStep && (
-                                  <div className="inline-flex items-center gap-1 text-[12px] font-medium text-[#9A6B16]">
+                                  <div className="inline-flex items-center gap-1 text-[11.5px] sm:text-[12px] font-medium text-[#9A6B16]">
                                     <AlertTriangle
                                       className="w-3.5 h-3.5 shrink-0"
                                       aria-hidden="true"
