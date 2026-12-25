@@ -232,6 +232,8 @@ describe('UI.4 MyTasksView SSR — Action-First Layout, Grouping Cases & Preserv
     assert.match(html, /Tất cả việc của tôi/);
     assert.match(html, /Vừa cập nhật/);
     assert.doesNotMatch(html, />Mới<\/span>/);
+    // Compact mobile collapsible filter trigger aligned with TasksView
+    assert.match(html, /Mở bộ lọc việc của tôi/);
 
     // Action-first summary panels
     assert.match(html, /Cần xử lý trước/);

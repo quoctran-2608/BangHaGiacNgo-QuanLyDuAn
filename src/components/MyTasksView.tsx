@@ -22,6 +22,7 @@ import {
   Pencil,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Users,
   X,
 } from 'lucide-react';
@@ -218,6 +219,23 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
     taskId: string;
     group: 'reference' | 'result';
   } | null>(null);
+
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const mobileFilterBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!mobileFilterOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileFilterOpen(false);
+        mobileFilterBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [mobileFilterOpen]);
 
   useEffect(() => {
     return () => {
@@ -1499,36 +1517,35 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
   const showActionSummaryStrip =
     directTasks.length > 0 && (showPriorityPanel || showRecentPanel);
 
-  // Quick filter cards config
+  // Quick filter cards config (aligned visually with TasksView UI.2/UI.3)
   const quickFilterCards: Array<{
     key: TaskQuickFilterKey;
     label: string;
+    mobileLabel?: string;
     count: number;
     accentClass: string;
-    activeBorderClass: string;
   }> = [
     {
       key: 'all',
       label: 'Tất cả việc của tôi',
+      mobileLabel: 'Tất cả',
       count: quickFilterCounts.all,
       accentClass: 'text-task-ink',
-      activeBorderClass: 'border-task-navy ring-1 ring-task-navy/25',
     },
     {
       key: 'overdue',
       label: 'Quá hạn',
       count: quickFilterCounts.overdue,
       accentClass:
-        quickFilterCounts.overdue > 0 ? 'text-[#B9382C]' : 'text-task-muted',
-      activeBorderClass: 'border-[#C94A3F] ring-1 ring-[#C94A3F]/25',
+        quickFilterCounts.overdue > 0 ? 'text-chu-sa' : 'text-[#8A94A3]',
     },
     {
       key: 'due_soon',
       label: 'Sắp đến hạn',
+      mobileLabel: 'Sắp hạn',
       count: quickFilterCounts.due_soon,
       accentClass:
-        quickFilterCounts.due_soon > 0 ? 'text-[#A56614]' : 'text-task-muted',
-      activeBorderClass: 'border-[#C98A1A] ring-1 ring-[#C98A1A]/25',
+        quickFilterCounts.due_soon > 0 ? 'text-[#9A6B16]' : 'text-[#8A94A3]',
     },
     ...(hasValidCreatedAt
       ? [
@@ -1537,38 +1554,39 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
             label: 'Mới',
             count: quickFilterCounts.new,
             accentClass:
-              quickFilterCounts.new > 0 ? 'text-[#1D5B9B]' : 'text-task-muted',
-            activeBorderClass: 'border-[#1D5B9B] ring-1 ring-[#1D5B9B]/25',
+              quickFilterCounts.new > 0 ? 'text-[#1D5B9B]' : 'text-[#8A94A3]',
           },
         ]
       : []),
     {
       key: 'updated',
       label: 'Vừa cập nhật',
+      mobileLabel: 'Vừa sửa',
       count: quickFilterCounts.updated,
       accentClass:
-        quickFilterCounts.updated > 0 ? 'text-[#1D5B9B]' : 'text-task-muted',
-      activeBorderClass: 'border-[#1D5B9B] ring-1 ring-[#1D5B9B]/25',
+        quickFilterCounts.updated > 0 ? 'text-[#1D5B9B]' : 'text-[#8A94A3]',
     },
     {
       key: 'attention',
       label: 'Cần chú ý',
       count: quickFilterCounts.attention,
       accentClass:
-        quickFilterCounts.attention > 0 ? 'text-[#A56614]' : 'text-task-muted',
-      activeBorderClass: 'border-[#C98A1A] ring-1 ring-[#C98A1A]/25',
+        quickFilterCounts.attention > 0 ? 'text-[#9A6B16]' : 'text-[#8A94A3]',
     },
   ];
 
+  const activeMobilePanelFilterCount =
+    (statusFilter !== 'all' ? 1 : 0) + (categoryFilter !== 'all' ? 1 : 0);
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5 sm:space-y-4">
       {/* 1. Compact Personal Header */}
-      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 sm:gap-3">
         <div className="min-w-0 space-y-0.5">
           <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#8A7342]">
             Không gian cá nhân
           </p>
-          <h1 className="text-[22px] sm:text-[26px] font-bold text-task-ink tracking-[-0.02em] leading-tight">
+          <h1 className="text-[21px] sm:text-[26px] font-bold text-task-ink tracking-[-0.02em] leading-tight">
             Việc của tôi
           </h1>
           <p className="text-xs sm:text-[13.5px] text-task-muted leading-snug">
@@ -1601,7 +1619,7 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
           <button
             type="button"
             onClick={onNavigateToTasks}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-task-border bg-white hover:bg-[#F5F7FA] hover:border-[#BFC8D3] text-task-ink text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[38px] self-start sm:self-auto"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-task-border bg-white hover:bg-[#F5F7FA] hover:border-[#BFC8D3] text-task-ink text-xs sm:text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[38px] self-start sm:self-auto"
           >
             <span>Danh sách công việc</span>
             <ArrowRight className="w-3.5 h-3.5 shrink-0 text-task-muted" />
@@ -1609,12 +1627,14 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
         )}
       </header>
 
-      {/* 2. Summary Quick Filters (Pure White Cards, strictly from directTasks) */}
+      {/* 2. Summary Quick Filters (Pure White Cards, unified density with TasksView) */}
       {directTasks.length > 0 && (
         <section
           aria-label="Bộ lọc nhanh việc của tôi"
-          className={`grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5 ${
-            hasValidCreatedAt ? 'lg:grid-cols-6' : 'lg:grid-cols-5'
+          className={`grid gap-1.5 sm:gap-2 ${
+            hasValidCreatedAt
+              ? 'grid-cols-3 lg:grid-cols-6'
+              : 'grid-cols-3 lg:grid-cols-5'
           }`}
         >
           {quickFilterCards.map((card) => {
@@ -1626,20 +1646,34 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
                 type="button"
                 onClick={() => handleSelectQuickFilter(card.key)}
                 aria-pressed={isSelected}
-                className={`rounded-xl border bg-white px-3.5 py-2.5 text-left transition-[border-color,box-shadow] duration-150 min-h-[68px] flex flex-col justify-between ${
+                aria-label={`${card.label}: ${card.count} công việc`}
+                className={`group rounded-xl border bg-white px-2.5 py-2 sm:px-3.5 sm:py-2.5 text-left transition-[border-color,background-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-lam-sang min-w-0 ${
                   isSelected
-                    ? `${card.activeBorderClass} shadow-[0_2px_8px_rgba(20,36,59,0.08)]`
-                    : 'border-task-border hover:border-[#B8C4D0]'
+                    ? 'border-task-navy ring-1 ring-task-navy shadow-[0_2px_8px_-4px_rgba(20,36,59,0.18)]'
+                    : 'border-task-border hover:border-[#BFC8D3] hover:bg-[#FAFBFD] shadow-[0_1px_2px_rgba(20,36,59,0.03)]'
                 }`}
               >
-                <span
-                  className={`text-[20px] sm:text-[22px] leading-none font-bold font-mono-tabular ${card.accentClass}`}
+                <div
+                  className={`text-[17px] sm:text-[19px] leading-none font-bold font-mono-tabular tabular-nums ${card.accentClass}`}
                 >
                   {card.count}
-                </span>
-                <span className="mt-1.5 text-[12px] font-medium text-task-muted truncate">
-                  {card.label}
-                </span>
+                </div>
+                <div
+                  className={`mt-1 text-[11.5px] sm:text-[12.5px] leading-snug truncate ${
+                    isSelected
+                      ? 'font-semibold text-task-ink'
+                      : 'font-medium text-task-muted group-hover:text-task-ink'
+                  }`}
+                >
+                  {card.mobileLabel ? (
+                    <>
+                      <span className="sm:hidden">{card.mobileLabel}</span>
+                      <span className="hidden sm:inline">{card.label}</span>
+                    </>
+                  ) : (
+                    <span>{card.label}</span>
+                  )}
+                </div>
               </button>
             );
           })}
@@ -1694,163 +1728,361 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
         </div>
       )}
 
-      {/* 4. Search, Status/Category Filters, View Mode & Sort Toolbar */}
+      {/* 4. Search, Status/Category Filters, View Mode & Sort Toolbar (Compact Mobile + Full Desktop) */}
       {directTasks.length > 0 && (
         <section
           aria-label="Tìm kiếm, lọc và sắp xếp việc của tôi"
-          className="bg-white border border-task-border rounded-xl p-3 sm:px-4 sm:py-3 shadow-[0_1px_2px_rgba(20,36,59,0.03)] space-y-2.5"
+          className="bg-white border border-task-border rounded-xl p-2.5 sm:px-4 sm:py-3 shadow-[0_1px_2px_rgba(20,36,59,0.03)]"
         >
-          {/* Row 1: Search + Compact Status & Category Selects */}
-          <div className="flex flex-col lg:flex-row lg:items-center gap-2">
-            <div className="relative flex-1 min-w-0">
-              <Search
-                className="w-4 h-4 text-task-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Tìm mã, tên việc, tên nhóm cha, bước tiếp theo..."
-                aria-label="Tìm kiếm việc của tôi"
-                className="w-full min-w-0 pl-9 pr-8 py-2 text-[13px] bg-[#F7F8FA] border border-task-border rounded-lg text-task-ink placeholder:text-[#8A96A6] focus:outline-none focus:bg-white focus:border-lam-sang focus:ring-2 focus:ring-lam-sang/25 min-h-[38px]"
-              />
-              {searchQuery && (
+          {/* Mobile (< sm) Compact Search + Collapsible Filter Trigger + View/Sort Row */}
+          <div className="sm:hidden space-y-2">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search
+                  className="w-4 h-4 text-task-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Tìm mã, tên việc, nhóm cha..."
+                  aria-label="Tìm kiếm việc của tôi"
+                  className="w-full min-w-0 pl-9 pr-8 py-1.5 text-sm bg-[#F7F8FA] border border-task-border rounded-lg text-task-ink placeholder:text-[#8A96A6] focus:outline-none focus:bg-white focus:border-lam-sang focus:ring-2 focus:ring-lam-sang/25 min-h-[38px]"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Xóa từ khóa tìm kiếm"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 text-task-muted hover:text-task-ink"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                ref={mobileFilterBtnRef}
+                type="button"
+                onClick={() => setMobileFilterOpen((v) => !v)}
+                aria-expanded={mobileFilterOpen}
+                aria-controls="mobile-my-tasks-filter-panel"
+                aria-label={
+                  mobileFilterOpen
+                    ? 'Đóng bộ lọc việc của tôi'
+                    : 'Mở bộ lọc việc của tôi'
+                }
+                className={`inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  mobileFilterOpen || activeMobilePanelFilterCount > 0
+                    ? 'bg-lam-sang-soft border-lam-sang/45 text-lam-sang-ink'
+                    : 'bg-white border-task-border text-task-ink hover:bg-[#F7F8FA]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span>Lọc</span>
+                {activeMobilePanelFilterCount > 0 && (
+                  <span className="font-mono-tabular text-[11px] font-bold px-1.5 py-0.5 rounded-md bg-lam-sang text-white leading-none">
+                    {activeMobilePanelFilterCount}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <div
+                role="group"
+                aria-label="Chế độ hiển thị"
+                className="flex-1 min-w-0 grid grid-cols-2 p-0.5 rounded-lg bg-[#F2F5F8] border border-[#E2E7EC]"
+              >
                 <button
                   type="button"
-                  onClick={() => setSearchQuery('')}
-                  aria-label="Xóa từ khóa tìm kiếm"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-task-muted hover:text-task-ink"
+                  onClick={() => setViewMode('grouped')}
+                  aria-pressed={viewMode === 'grouped'}
+                  className={`px-2 py-1.5 text-[11.5px] rounded-md transition-colors whitespace-nowrap truncate ${
+                    viewMode === 'grouped'
+                      ? 'bg-white text-task-ink font-semibold shadow-xs'
+                      : 'text-task-muted font-medium hover:text-task-ink'
+                  }`}
                 >
-                  <X className="w-3.5 h-3.5" />
+                  Theo nhóm
                 </button>
-              )}
-            </div>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('flat')}
+                  aria-pressed={viewMode === 'flat'}
+                  className={`px-2 py-1.5 text-[11.5px] rounded-md transition-colors whitespace-nowrap truncate ${
+                    viewMode === 'flat'
+                      ? 'bg-white text-task-ink font-semibold shadow-xs'
+                      : 'text-task-muted font-medium hover:text-task-ink'
+                  }`}
+                >
+                  Ưu tiên
+                </button>
+              </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:items-center gap-2 shrink-0">
-              <select
-                aria-label="Lọc theo trạng thái"
-                value={statusFilter}
-                onChange={(e) =>
-                  setStatusFilter(e.target.value as StatusFilterValue)
-                }
-                className={`w-full lg:w-auto px-3 py-2 text-xs sm:text-[13px] rounded-lg border focus:outline-none focus:ring-2 focus:ring-lam-sang/25 min-h-[38px] transition-colors ${
-                  statusFilter !== 'all'
-                    ? 'bg-[#EDF4FB] border-[#B4D0EC] text-task-ink font-medium'
-                    : 'bg-white border-task-border text-task-ink hover:border-[#BFC8D3]'
-                }`}
-              >
-                <option value="all">Tất cả trạng thái</option>
-                {ALL_STATUSES.map((st) => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
-                {hasUnsetStatus && (
-                  <option value="__unset__">Thiếu trạng thái</option>
-                )}
-              </select>
-
-              <select
-                aria-label="Lọc theo hạng mục"
-                value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
-                className={`w-full lg:w-auto px-3 py-2 text-xs sm:text-[13px] rounded-lg border focus:outline-none focus:ring-2 focus:ring-lam-sang/25 min-h-[38px] transition-colors ${
-                  categoryFilter !== 'all'
-                    ? 'bg-[#EEF7F5] border-[#B4DDD4] text-task-ink font-medium'
-                    : 'bg-white border-task-border text-task-ink hover:border-[#BFC8D3]'
-                }`}
-              >
-                <option value="all">Tất cả hạng mục</option>
-                {sortedCategories.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.name}
-                    {!cat.isActive ? ' (Ngừng dùng)' : ''}
-                  </option>
-                ))}
-                <option value="__uncategorized__">Chưa phân hạng mục</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Row 2: View Mode Switch + Sort Select + Expand/Collapse All + Reset */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F0F3F6]">
-            {/* View Mode Toggle */}
-            <div
-              role="group"
-              aria-label="Chế độ hiển thị"
-              className="inline-flex items-center p-0.5 rounded-lg bg-[#F2F5F8] border border-[#E2E7EC]"
-            >
-              <button
-                type="button"
-                onClick={() => setViewMode('grouped')}
-                aria-pressed={viewMode === 'grouped'}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors min-h-[32px] whitespace-nowrap ${
-                  viewMode === 'grouped'
-                    ? 'bg-white text-task-ink shadow-[0_1px_2px_rgba(20,36,59,0.08)]'
-                    : 'text-task-muted hover:text-task-ink'
-                }`}
-              >
-                <FolderTree className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Theo nhóm công việc</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('flat')}
-                aria-pressed={viewMode === 'flat'}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors min-h-[32px] whitespace-nowrap ${
-                  viewMode === 'flat'
-                    ? 'bg-white text-task-ink shadow-[0_1px_2px_rgba(20,36,59,0.08)]'
-                    : 'text-task-muted hover:text-task-ink'
-                }`}
-              >
-                <List className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Danh sách ưu tiên</span>
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
               <select
                 aria-label="Sắp xếp công việc"
                 value={sortMode}
                 onChange={(e) => setSortMode(e.target.value as TaskSortMode)}
-                className="px-2.5 py-1.5 text-xs font-medium bg-white border border-task-border rounded-lg text-task-ink hover:border-[#BFC8D3] focus:outline-none focus:ring-2 focus:ring-lam-sang/25 min-h-[34px]"
+                className="px-2 py-1.5 text-[11.5px] font-medium rounded-lg border border-task-border bg-white text-task-ink focus:outline-none focus:ring-2 focus:ring-lam-sang/25 min-h-[34px] shrink-0"
               >
                 <option value="priority">Cần xử lý trước</option>
                 <option value="recent">Cập nhật gần nhất</option>
-                <option value="code">Theo mã công việc</option>
+                <option value="code">Theo mã</option>
               </select>
 
               {viewMode === 'grouped' && groupsWithMyChildren.length > 0 && (
                 <button
                   type="button"
                   onClick={toggleExpandAll}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-task-ink bg-white hover:bg-[#F5F7FA] border border-task-border rounded-lg min-h-[34px] whitespace-nowrap transition-colors"
+                  aria-label={allExpanded ? 'Thu gọn tất cả' : 'Mở rộng tất cả'}
+                  title={allExpanded ? 'Thu gọn tất cả' : 'Mở rộng tất cả'}
+                  className="inline-flex items-center justify-center w-[34px] h-[34px] text-task-ink bg-white hover:bg-[#F5F7FA] border border-task-border rounded-lg shrink-0 transition-colors"
                 >
                   {allExpanded ? (
-                    <>
-                      <ChevronsDownUp className="w-3.5 h-3.5 shrink-0 text-task-muted" />
-                      <span>Thu gọn tất cả</span>
-                    </>
+                    <ChevronsDownUp className="w-3.5 h-3.5 text-task-muted" />
                   ) : (
-                    <>
-                      <ChevronsUpDown className="w-3.5 h-3.5 shrink-0 text-task-muted" />
-                      <span>Mở rộng tất cả</span>
-                    </>
+                    <ChevronsUpDown className="w-3.5 h-3.5 text-task-muted" />
                   )}
                 </button>
               )}
+            </div>
 
-              {hasActiveFilter && (
+            {mobileFilterOpen && (
+              <div
+                id="mobile-my-tasks-filter-panel"
+                className="pt-2.5 border-t border-task-border-subtle space-y-2"
+              >
+                <div className="grid grid-cols-1 gap-2">
+                  <select
+                    aria-label="Lọc theo trạng thái"
+                    value={statusFilter}
+                    onChange={(e) =>
+                      setStatusFilter(e.target.value as StatusFilterValue)
+                    }
+                    className={`w-full px-3 py-2 text-[13px] rounded-lg border focus:outline-none focus:ring-2 focus:ring-lam-sang/25 min-h-[38px] transition-colors ${
+                      statusFilter !== 'all'
+                        ? 'bg-[#EDF4FB] border-[#B4D0EC] text-task-ink font-medium'
+                        : 'bg-white border-task-border text-task-ink'
+                    }`}
+                  >
+                    <option value="all">Tất cả trạng thái</option>
+                    {ALL_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                    {hasUnsetStatus && (
+                      <option value="__unset__">Thiếu trạng thái</option>
+                    )}
+                  </select>
+
+                  <select
+                    aria-label="Lọc theo hạng mục"
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value)}
+                    className={`w-full px-3 py-2 text-[13px] rounded-lg border focus:outline-none focus:ring-2 focus:ring-lam-sang/25 min-h-[38px] transition-colors ${
+                      categoryFilter !== 'all'
+                        ? 'bg-[#EEF7F5] border-[#B4DDD4] text-task-ink font-medium'
+                        : 'bg-white border-task-border text-task-ink'
+                    }`}
+                  >
+                    <option value="all">Tất cả hạng mục</option>
+                    {sortedCategories.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.name}
+                        {!cat.isActive ? ' (Ngừng dùng)' : ''}
+                      </option>
+                    ))}
+                    <option value="__uncategorized__">Chưa phân hạng mục</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  {hasActiveFilter ? (
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#B9382C] bg-[#FEF2F2] border border-[#F3C6C6] rounded-lg min-h-[34px]"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      <span>Xóa lọc</span>
+                    </button>
+                  ) : (
+                    <span className="text-[11.5px] text-task-muted">
+                      Đang hiện toàn bộ việc của tôi
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileFilterOpen(false);
+                      mobileFilterBtnRef.current?.focus();
+                    }}
+                    className="px-3.5 py-1.5 text-xs font-semibold bg-task-navy text-white rounded-lg min-h-[34px]"
+                  >
+                    Xong
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Tablet & Desktop (sm+) Full Search, Filters, View Mode & Sort */}
+          <div className="hidden sm:block space-y-2.5">
+            {/* Row 1: Search + Compact Status & Category Selects */}
+            <div className="flex flex-col lg:flex-row lg:items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search
+                  className="w-4 h-4 text-task-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Tìm mã, tên việc, tên nhóm cha, bước tiếp theo..."
+                  aria-label="Tìm kiếm việc của tôi"
+                  className="w-full min-w-0 pl-9 pr-8 py-2 text-[13px] bg-[#F7F8FA] border border-task-border rounded-lg text-task-ink placeholder:text-[#8A96A6] focus:outline-none focus:bg-white focus:border-lam-sang focus:ring-2 focus:ring-lam-sang/25 min-h-[38px]"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Xóa từ khóa tìm kiếm"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-task-muted hover:text-task-ink"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 lg:flex lg:items-center gap-2 shrink-0">
+                <select
+                  aria-label="Lọc theo trạng thái"
+                  value={statusFilter}
+                  onChange={(e) =>
+                    setStatusFilter(e.target.value as StatusFilterValue)
+                  }
+                  className={`w-full lg:w-auto px-3 py-2 text-xs sm:text-[13px] rounded-lg border focus:outline-none focus:ring-2 focus:ring-lam-sang/25 min-h-[38px] transition-colors ${
+                    statusFilter !== 'all'
+                      ? 'bg-[#EDF4FB] border-[#B4D0EC] text-task-ink font-medium'
+                      : 'bg-white border-task-border text-task-ink hover:border-[#BFC8D3]'
+                  }`}
+                >
+                  <option value="all">Tất cả trạng thái</option>
+                  {ALL_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                  {hasUnsetStatus && (
+                    <option value="__unset__">Thiếu trạng thái</option>
+                  )}
+                </select>
+
+                <select
+                  aria-label="Lọc theo hạng mục"
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                  className={`w-full lg:w-auto px-3 py-2 text-xs sm:text-[13px] rounded-lg border focus:outline-none focus:ring-2 focus:ring-lam-sang/25 min-h-[38px] transition-colors ${
+                    categoryFilter !== 'all'
+                      ? 'bg-[#EEF7F5] border-[#B4DDD4] text-task-ink font-medium'
+                      : 'bg-white border-task-border text-task-ink hover:border-[#BFC8D3]'
+                  }`}
+                >
+                  <option value="all">Tất cả hạng mục</option>
+                  {sortedCategories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                      {!cat.isActive ? ' (Ngừng dùng)' : ''}
+                    </option>
+                  ))}
+                  <option value="__uncategorized__">Chưa phân hạng mục</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Row 2: View Mode Switch + Sort Select + Expand/Collapse All + Reset */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F0F3F6]">
+              {/* View Mode Toggle */}
+              <div
+                role="group"
+                aria-label="Chế độ hiển thị"
+                className="inline-flex items-center p-0.5 rounded-lg bg-[#F2F5F8] border border-[#E2E7EC]"
+              >
                 <button
                   type="button"
-                  onClick={resetFilters}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#B9382C] bg-[#FEF2F2] hover:bg-[#FCE4E4] border border-[#F3C6C6] rounded-lg min-h-[34px] whitespace-nowrap transition-colors"
+                  onClick={() => setViewMode('grouped')}
+                  aria-pressed={viewMode === 'grouped'}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors min-h-[32px] whitespace-nowrap ${
+                    viewMode === 'grouped'
+                      ? 'bg-white text-task-ink shadow-[0_1px_2px_rgba(20,36,59,0.08)]'
+                      : 'text-task-muted hover:text-task-ink'
+                  }`}
                 >
-                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                  <span>Xóa lọc</span>
+                  <FolderTree className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Theo nhóm công việc</span>
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => setViewMode('flat')}
+                  aria-pressed={viewMode === 'flat'}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors min-h-[32px] whitespace-nowrap ${
+                    viewMode === 'flat'
+                      ? 'bg-white text-task-ink shadow-[0_1px_2px_rgba(20,36,59,0.08)]'
+                      : 'text-task-muted hover:text-task-ink'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Danh sách ưu tiên</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Sắp xếp công việc"
+                  value={sortMode}
+                  onChange={(e) => setSortMode(e.target.value as TaskSortMode)}
+                  className="px-2.5 py-1.5 text-xs font-medium bg-white border border-task-border rounded-lg text-task-ink hover:border-[#BFC8D3] focus:outline-none focus:ring-2 focus:ring-lam-sang/25 min-h-[34px]"
+                >
+                  <option value="priority">Cần xử lý trước</option>
+                  <option value="recent">Cập nhật gần nhất</option>
+                  <option value="code">Theo mã công việc</option>
+                </select>
+
+                {viewMode === 'grouped' && groupsWithMyChildren.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={toggleExpandAll}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-task-ink bg-white hover:bg-[#F5F7FA] border border-task-border rounded-lg min-h-[34px] whitespace-nowrap transition-colors"
+                  >
+                    {allExpanded ? (
+                      <>
+                        <ChevronsDownUp className="w-3.5 h-3.5 shrink-0 text-task-muted" />
+                        <span>Thu gọn tất cả</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronsUpDown className="w-3.5 h-3.5 shrink-0 text-task-muted" />
+                        <span>Mở rộng tất cả</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#B9382C] bg-[#FEF2F2] hover:bg-[#FCE4E4] border border-[#F3C6C6] rounded-lg min-h-[34px] whitespace-nowrap transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>Xóa lọc</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </section>
